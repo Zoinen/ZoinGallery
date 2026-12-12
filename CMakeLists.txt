@@ -694,6 +694,13 @@ if(BUILD_TESTING)
 
     add_executable(ZoinGalleryReusableViewerPrimitivesTests
         tests/ReusableViewerPrimitivesTest.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_sources(ZoinGalleryReusableViewerPrimitivesTests PRIVATE tests/MacDirectPinchTest.mm)
+        add_test(NAME ViewerMacDirectTouchTest
+            COMMAND ZoinGalleryReusableViewerPrimitivesTests sidecarDirectTouchesMovePinch)
+        set_tests_properties(ViewerMacDirectTouchTest PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=cocoa;QT_QUICK_CONTROLS_STYLE=Basic")
+    endif()
     target_compile_definitions(ZoinGalleryReusableViewerPrimitivesTests PRIVATE
         ZOIN_TEST_QML_IMPORT_PATH="${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(ZoinGalleryReusableViewerPrimitivesTests PRIVATE

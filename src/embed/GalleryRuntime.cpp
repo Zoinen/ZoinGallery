@@ -135,6 +135,7 @@ void GalleryRuntime::registerTypes() {
         qmlRegisterType<GalleryComponentHost>(NativeModuleUri, 1, 0, "GalleryComponentHost");
         qmlRegisterType<GalleryVectorUploadGate>(NativeModuleUri, 1, 0, "GalleryVectorUploadGate");
         qmlRegisterType<VectorSourcePin>(NativeModuleUri, 1, 0, "VectorSourcePin");
+        qmlRegisterType<PanelDoubleTapArea>(NativeModuleUri, 1, 0, "PanelDoubleTapArea");
         qmlRegisterType<ViewerWheelArea>(NativeModuleUri, 1, 0,
                                         "ViewerWheelArea");
         // QML Timer shares Qt Quick's animation driver and can be suspended

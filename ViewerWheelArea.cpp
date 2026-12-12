@@ -5,15 +5,60 @@
 #include <QCoreApplication>
 #include <QInputDevice>
 #include <QMouseEvent>
+#include <QQuickWindow>
 #include <QWheelEvent>
-#include <QQmlEngine>
+#include <utility>
+
+PanelDoubleTapArea::PanelDoubleTapArea(QQuickItem *parent)
+    : QQuickItem(parent)
+{
+    connect(this, &QQuickItem::windowChanged, this, &PanelDoubleTapArea::updateRecognizer);
+    connect(this, &QQuickItem::enabledChanged, this, &PanelDoubleTapArea::updateRecognizer);
+    connect(this, &QQuickItem::visibleChanged, this, &PanelDoubleTapArea::updateRecognizer);
+}
+
+PanelDoubleTapArea::~PanelDoubleTapArea()
+{
+    removePanelDoubleTap(m_recognizer);
+}
+
+void PanelDoubleTapArea::updateRecognizer()
+{
+    removePanelDoubleTap(std::exchange(m_recognizer, nullptr));
+    if (window() && isEnabled() && isVisible())
+        m_recognizer = installPanelDoubleTap(window(), this);
+}
 
 ViewerWheelArea::ViewerWheelArea(QQuickItem *parent)
     : QQuickItem(parent)
 {
+    connect(this, &QQuickItem::windowChanged, this, &ViewerWheelArea::updateDirectTouchRecognizer);
+    connect(this, &QQuickItem::visibleChanged, this, &ViewerWheelArea::updateDirectTouchRecognizer);
+    connect(this, &QQuickItem::enabledChanged, this, &ViewerWheelArea::updateDirectTouchRecognizer);
     setAcceptedMouseButtons(Qt::AllButtons);
     // This overlay handles wheels only. Accepting hover would hide the
     // underlying scrollbar hover targets and prevent their reveal behavior.
+}
+
+ViewerWheelArea::~ViewerWheelArea()
+{
+    removeViewerDirectTouch(std::exchange(m_directTouchRecognizer, nullptr));
+}
+
+void ViewerWheelArea::setDirectTouchTarget(QQuickItem *target)
+{
+    if (m_directTouchTarget == target)
+        return;
+    m_directTouchTarget = target;
+    updateDirectTouchRecognizer();
+    emit directTouchTargetChanged();
+}
+
+void ViewerWheelArea::updateDirectTouchRecognizer()
+{
+    removeViewerDirectTouch(std::exchange(m_directTouchRecognizer, nullptr));
+    m_directTouchRecognizer = window() && isVisible() && isEnabled() && m_directTouchTarget
+            ? installViewerDirectTouch(window(), m_directTouchTarget) : nullptr;
 }
 
 void ViewerWheelArea::mousePressEvent(QMouseEvent *event)
@@ -33,6 +78,10 @@ void ViewerWheelArea::mouseReleaseEvent(QMouseEvent *event)
 
 void ViewerWheelArea::wheelEvent(QWheelEvent *event)
 {
+    if (m_directTouchTarget && m_directTouchTarget->property("directTouchActive").toBool()) {
+        event->accept();
+        return;
+    }
     if (event->modifiers() == Qt::ControlModifier
             || event->modifiers().testFlag(Qt::AltModifier)
             || (event->buttons() & Qt::LeftButton)) {

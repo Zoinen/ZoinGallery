@@ -32,23 +32,30 @@ Item {
         root.viewport.finishPinchZoom()
     }
 
-    PinchArea {
-        anchors.fill: parent
-        enabled: root.viewport.pinchZoomEnabled && root.viewport.active
-        z: 2
+    PinchHandler {
+        id: pinch
+        target: null
+        enabled: !root.viewport.directTouchActive && root.viewport.pinchZoomEnabled && root.viewport.active
+        maximumPointCount: 2
+        rotationAxis.enabled: false
+        property point previousCenter
 
-        onPinchStarted: pinch => {
-            root.beginPinchZoom(pinch.center.x, pinch.center.y)
-            root.updatePinchZoom(pinch.scale)
-            pinch.accepted = true
+        onActiveChanged: {
+            if (active) {
+                previousCenter = centroid.position
+                root.beginPinchZoom(previousCenter.x, previousCenter.y)
+            } else if (!root.viewport.directTouchActive) {
+                root.finishPinchZoom()
+            }
         }
-        onPinchUpdated: pinch => {
-            root.updatePinchZoom(pinch.scale)
-            pinch.accepted = true
-        }
-        onPinchFinished: pinch => {
-            root.finishPinchZoom()
-            pinch.accepted = true
+        onUpdated: {
+            if (!active)
+                return
+            const center = centroid.position
+            root.viewport.pinchStartCenterX += center.x - previousCenter.x
+            root.viewport.pinchStartCenterY += center.y - previousCenter.y
+            previousCenter = center
+            root.updatePinchZoom(activeScale)
         }
     }
 
@@ -56,28 +63,21 @@ Item {
         id: mouseArea
         objectName: "galleryViewerPointerArea"
         anchors.fill: parent
-        enabled: root.viewport.active
+        enabled: root.viewport.active && !root.viewport.directTouchActive
         acceptedButtons: Qt.AllButtons
 
         property real mousePressedX: 0
         property real mousePressedY: 0
         property point lastPosition
         property real lastTime: 0
-        property var velocityHistoryX: []
-        property var velocityHistoryY: []
-        readonly property int historySize: 5
+        property var samples: []
 
-        function updateVelocityHistory(history, velocity) {
-            history.push(velocity)
-            if (history.length > historySize)
-                history.shift()
-        }
-
-        function averageVelocity(history) {
-            if (!history.length)
-                return 0
-            return history.reduce((sum, value) => sum + value, 0)
-                    / history.length
+        function sample(x, y, now) {
+            // Use displacement over a recent time window. Coalesced events
+            // with the same timestamp must not produce a velocity spike.
+            while (samples.length && samples[0].time < now - 100)
+                samples.shift()
+            samples.push({x: x, y: y, time: now})
         }
 
         onPressed: mouse => {
@@ -91,8 +91,8 @@ Item {
             if (mouse.button === Qt.LeftButton) {
                 lastPosition = Qt.point(mouse.x, mouse.y)
                 lastTime = Date.now()
-                velocityHistoryX = []
-                velocityHistoryY = []
+                samples = []
+                sample(mouse.x, mouse.y, lastTime)
                 root.viewportAnimation.stop()
                 if (root.zoomAnimation.to === root.viewport.zoomScale) {
                     root.xAnimation.to = root.imageItem.x
@@ -124,11 +124,7 @@ Item {
             root.viewportAnimation.restart()
 
             const currentTime = Date.now()
-            const elapsed = currentTime - lastTime || 1
-            updateVelocityHistory(velocityHistoryX,
-                                  (root.imageItem.x - oldX) / elapsed * 1000)
-            updateVelocityHistory(velocityHistoryY,
-                                  (root.imageItem.y - oldY) / elapsed * 1000)
+            sample(mouseX, mouseY, currentTime)
             lastPosition = Qt.point(mouseX, mouseY)
             lastTime = currentTime
         }
@@ -137,9 +133,17 @@ Item {
             if (mouse.button !== Qt.LeftButton)
                 return
 
-            const paused = Date.now() - lastTime > 100
-            const velocityX = averageVelocity(velocityHistoryX)
-            const velocityY = averageVelocity(velocityHistoryY)
+            const now = Date.now()
+            const paused = now - lastTime > 100
+            const first = samples[0]
+            const elapsed = first ? now - first.time : 0
+            const velocityX = !paused && elapsed > 0 ? (lastPosition.x - first.x) * 1000 / elapsed : 0
+            const velocityY = !paused && elapsed > 0 ? (lastPosition.y - first.y) * 1000 / elapsed : 0
+            if (Qt.platform.os === "osx" && !root.viewport.zoomFitView &&
+                    Math.hypot(velocityX, velocityY) > 20) {
+                root.viewport.startTouchCoast(velocityX, velocityY)
+                return
+            }
             const outsideBounds = root.imageItem.x > 0
                     || root.imageItem.y > 0
                     || root.imageItem.x + root.imageItem.width

@@ -127,6 +127,7 @@ Item {
                         selectionModel, filmstripModel)
         toggleViewer()
     }
+    property real viewerPinchCloseReleaseProgress: 0
     property rect viewerPinchCloseStartGeometry: Qt.rect(0, 0, 0, 0)
     property rect viewerPinchCloseTargetGeometry: Qt.rect(0, 0, 0, 0)
     property bool viewerShowAnimationRunning: controller.viewer.animation.running || viewerPinchCloseActive
@@ -191,10 +192,6 @@ Item {
         return start + (end - start) * progress
     }
 
-    function easeViewerPinchCloseProgress(progress) {
-        return Math.sin(Math.max(0, Math.min(1, progress)) * Math.PI / 2)
-    }
-
     function beginViewerPinchClose() {
         if (viewerPinchCloseActive) {
             return true
@@ -213,7 +210,6 @@ Item {
         controller.viewer.animation.stop()
         viewerPinchCloseProgressAnimation.stop()
         viewerPinchCloseFinalizeTimer.stop()
-        viewerPinchCloseStartGeometry = startGeometry
         viewerPinchCloseTargetGeometry = targetGeometry
         viewerPinchCloseReturning = false
         viewerPinchCloseFinishingCommit = false
@@ -224,7 +220,6 @@ Item {
         controller.viewer.imageContainer.y = 0
         controller.viewer.imageContainer.width = Qt.binding(() => controller.viewer.width)
         controller.viewer.imageContainer.height = Qt.binding(() => controller.viewer.height)
-        controller.viewer.imageContainer.setImageRect(startGeometry)
         return true
     }
 
@@ -278,13 +273,10 @@ Item {
     }
 
     function applyViewerPinchCloseProgress() {
-        if (!viewerPinchCloseActive ||
-                !validGeometry(viewerPinchCloseStartGeometry) ||
-                !validGeometry(viewerPinchCloseTargetGeometry)) {
+        if (!viewerPinchCloseFinishingCommit)
             return
-        }
-
-        let progress = easeViewerPinchCloseProgress(viewerPinchCloseProgress)
+        const progress = (viewerPinchCloseProgress - viewerPinchCloseReleaseProgress)
+                / Math.max(0.001, 1 - viewerPinchCloseReleaseProgress)
         controller.viewer.imageContainer.setImageRect(Qt.rect(
                 lerp(viewerPinchCloseStartGeometry.x, viewerPinchCloseTargetGeometry.x, progress),
                 lerp(viewerPinchCloseStartGeometry.y, viewerPinchCloseTargetGeometry.y, progress),
@@ -338,8 +330,10 @@ Item {
         let targetGeometry = currentThumbnailImageGeometry()
         if (commit && validGeometry(targetGeometry)) {
             viewerPinchCloseReturning = false
-            viewerPinchCloseFinishingCommit = true
+            viewerPinchCloseStartGeometry = currentViewerImageGeometry()
+            viewerPinchCloseReleaseProgress = viewerPinchCloseProgress
             viewerPinchCloseTargetGeometry = targetGeometry
+            viewerPinchCloseFinishingCommit = true
             viewerPinchCloseProgressAnimation.stop()
             viewerPinchCloseFinalizeTimer.stop()
             if (viewerPinchCloseProgress >= 0.999) {

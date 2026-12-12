@@ -160,6 +160,7 @@ FocusScope {
     readonly property real surfaceProgress: pinchCloseActive
                                                 ? 1 - pinchCloseProgress
                                                 : transitionProgress
+    property real pinchCloseReleaseProgress: 0
     property rect pinchCloseStartGeometry: Qt.rect(0, 0, 0, 0)
     property rect pinchCloseTargetGeometry: Qt.rect(0, 0, 0, 0)
 
@@ -573,7 +574,14 @@ FocusScope {
         transitionState.updatePinchClose(progress)
     }
     function finishPinchClose(commit) {
-        if (managedPresentation) { pinchCloseActive = false; if (commit) presentationCloseRequested(); return }
+        if (managedPresentation) {
+            pinchCloseActive = false
+            if (commit)
+                presentationCloseRequested()
+            else
+                flickableArea.zoomToFit()
+            return
+        }
         transitionState.finishPinchClose(commit)
     }
     function completePinchCloseCommit() {

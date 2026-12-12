@@ -4,15 +4,12 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 
-Item {
+ViewerViewportGestures {
     id: flickableArea
 
-    ViewerViewportGestures {
-        id: gestures
-        viewport: flickableArea
-        image: viewerImage
-        viewportFrameAnimation: frameAnimation
-    }
+    viewport: flickableArea
+    gestureImage: viewerImage
+    viewportFrameAnimation: frameAnimation
 
     property var viewerModel: null
     property var sourceMasonry: null
@@ -62,7 +59,6 @@ Item {
     readonly property alias zoomAnimation: viewportMotion.zoomAnimation
     readonly property alias xAnimation: viewportMotion.xAnimation
     readonly property alias yAnimation: viewportMotion.yAnimation
-    property alias panInertiaProgress: gestures.inertiaProgress
     property var textureSource: sphericTextureMipmapsEnabled
                                 && viewerImage2.status === Image.Ready
                                 ? viewerImage2 : viewerImageShader.imageSource
@@ -101,11 +97,11 @@ Item {
     }
 
     property bool zoomFitView: true
+    readonly property bool panCoasting: viewportAnimation.panRunning
     readonly property bool viewportAnimationRunning: viewportAnimation.running
     property bool pinchZoomEnabled: true
-    property real pinchZoomOutToThumbnailsStartScaleDistanceRatio: 0.5
-    property real pinchZoomOutToThumbnailsScaleDistanceRatio: 0.45
-    property real pinchZoomOutToThumbnailsCommitProgress: 0.35
+    property real pinchZoomOutToThumbnailsStartScaleDistanceRatio: 0.36
+    property real pinchZoomOutToThumbnailsScaleDistanceRatio: 0.90
 
     property bool imageTextureReady: vectorMode ? image.vectorReady : videoMode
         ? ((videoFrameSource && videoFrameSource.hasFrame)
@@ -130,6 +126,50 @@ Item {
 
     property bool forceShowScrollBars: false
     property bool hideVerticalScrollBar: false
+    property bool directPanActive: false
+    property bool directPinchActive: false
+    readonly property bool directTouchActive: directPanActive || directPinchActive
+    function directPanBy(delta: point) {
+        directPanActive = true
+        panBy(delta.x, delta.y, false)
+    }
+
+    property real directPinchStartDistance: 0
+
+    function directPinchSample(first: point, second: point) {
+        const centerX = (first.x + second.x) / 2
+        const centerY = (first.y + second.y) / 2
+        const distance = Math.hypot(first.x - second.x, first.y - second.y)
+        if (!directPinchActive) {
+            if (distance < 1)
+                return
+            directPinchActive = true
+            if (wheelPanActive)
+                cancelWheelPan()
+            directPanActive = false
+            directPinchStartDistance = distance
+            beginPinchZoom(centerX, centerY)
+        } else {
+            pinchStartCenterX = centerX
+            pinchStartCenterY = centerY
+            updatePinchZoom(distance / directPinchStartDistance)
+        }
+    }
+
+    function endDirectTouch(velocity: point) {
+        if (directPinchActive) {
+            directPinchActive = false
+            finishPinchZoom()
+        } else if (directPanActive) {
+            directPanActive = false
+            cancelWheelPan()
+            if (Math.hypot(velocity.x, velocity.y) > 20)
+                startTouchCoast(velocity.x, velocity.y)
+            else
+                settlePan()
+        }
+    }
+
     property bool pinchZoomActive: false
     readonly property bool directManipulationActive: pinchZoomActive
                                                      || wheelPanActive
@@ -461,18 +501,6 @@ Item {
         forceShowScrollBars = false
     }
 
-    function beginPinchZoom(centerX, centerY) {
-        return gestures.beginPinchZoom(centerX, centerY)
-    }
-
-    function updatePinchZoom(scale) {
-        return gestures.updatePinchZoom(scale)
-    }
-
-    function finishPinchZoom() {
-        return gestures.finishPinchZoom()
-    }
-
     function zoomToScale(targetScale, keepMousePosition) {
         targetScale = clampZoomScale(targetScale)
         zoomAnimation.to = targetScale
@@ -636,50 +664,6 @@ Item {
 
     function canPanVertically() {
         return !zoomFitView && viewerImage.height > flickableArea.height + 0.5
-    }
-
-    function updateWheelPanVelocityHistory(history, velocity, size) {
-        return gestures.updateWheelPanVelocityHistory(history, velocity, size)
-    }
-
-    function averageWheelPanVelocity(history) {
-        return gestures.averageWheelPanVelocity(history)
-    }
-
-    function beginWheelPan() {
-        return gestures.beginWheelPan()
-    }
-
-    function cancelWheelPan() {
-        return gestures.cancelWheelPan()
-    }
-
-    function recordWheelPanVelocity(consumedX, consumedY) {
-        return gestures.recordWheelPanVelocity(consumedX, consumedY)
-    }
-
-    function finishWheelPan() {
-        return gestures.finishWheelPan()
-    }
-
-    function resistantPanPosition(position, delta, horizontal, targetScale) {
-        return gestures.resistantPanPosition(position, delta, horizontal, targetScale)
-    }
-
-    function panBy(deltaX, deltaY, recordVelocity) {
-        return gestures.panBy(deltaX, deltaY, recordVelocity)
-    }
-
-    function settlePan() {
-        return gestures.settlePan()
-    }
-
-    function fitViewerImageInViewportBoundsX(targetX, targetScale) {
-        return gestures.fitViewerImageInViewportBoundsX(targetX, targetScale)
-    }
-
-    function fitViewerImageInViewportBoundsY(targetY, targetScale) {
-        return gestures.fitViewerImageInViewportBoundsY(targetY, targetScale)
     }
 
     function onControlReleased() {

@@ -197,13 +197,11 @@ QtObject {
         motion.transitionAnimation.stop()
         motion.pinchCloseProgressAnimation.stop()
         motion.pinchCloseFinalizeTimer.stop()
-        viewer.pinchCloseStartGeometry = startGeometry
         viewer.pinchCloseTargetGeometry = targetGeometry
         viewer.pinchCloseProgress = 0
         viewer.pinchCloseFinishingCommit = false
         viewer.pinchCloseActive = true
         setPanelTransition(true)
-        imageViewport.setImageRect(startGeometry)
         return true
     }
 
@@ -227,21 +225,17 @@ QtObject {
     }
 
     function applyPinchCloseProgress() {
-        if (!viewer.pinchCloseActive || !viewer.validGeometry(viewer.pinchCloseStartGeometry)
-                || !viewer.validGeometry(viewer.pinchCloseTargetGeometry))
+        if (!viewer.pinchCloseFinishingCommit)
             return
-        // This is ViewerMode's original OutSine geometry interpolation.  The
-        // viewport stays full-size; only the image rectangle moves.  Keeping
-        // those two layers separate avoids the frame-resize jump/flicker.
-        const eased = Math.sin(Math.max(0, Math.min(1, viewer.pinchCloseProgress))
-                               * Math.PI / 2)
+        const progress = (viewer.pinchCloseProgress - viewer.pinchCloseReleaseProgress)
+                / Math.max(0.001, 1 - viewer.pinchCloseReleaseProgress)
         imageViewport.setImageRect(Qt.rect(
-            viewer.lerp(viewer.pinchCloseStartGeometry.x, viewer.pinchCloseTargetGeometry.x, eased),
-            viewer.lerp(viewer.pinchCloseStartGeometry.y, viewer.pinchCloseTargetGeometry.y, eased),
+            viewer.lerp(viewer.pinchCloseStartGeometry.x, viewer.pinchCloseTargetGeometry.x, progress),
+            viewer.lerp(viewer.pinchCloseStartGeometry.y, viewer.pinchCloseTargetGeometry.y, progress),
             viewer.lerp(viewer.pinchCloseStartGeometry.width,
-                 viewer.pinchCloseTargetGeometry.width, eased),
+                 viewer.pinchCloseTargetGeometry.width, progress),
             viewer.lerp(viewer.pinchCloseStartGeometry.height,
-                 viewer.pinchCloseTargetGeometry.height, eased)))
+                 viewer.pinchCloseTargetGeometry.height, progress)))
     }
 
     function updatePinchClose(progress) {
@@ -266,7 +260,9 @@ QtObject {
         const targetGeometry = imageViewport.imageRectFittedInRect(
                     viewer.transitionSourceGeometry)
         if (commit && viewer.validGeometry(targetGeometry)) {
+            viewer.pinchCloseStartGeometry = currentViewerImageGeometry()
             viewer.pinchCloseTargetGeometry = targetGeometry
+            viewer.pinchCloseReleaseProgress = viewer.pinchCloseProgress
             viewer.pinchCloseFinishingCommit = true
             if (viewer.pinchCloseProgress >= 0.999) {
                 viewer.pinchCloseProgress = 1

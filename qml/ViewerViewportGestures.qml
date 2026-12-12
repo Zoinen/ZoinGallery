@@ -2,29 +2,51 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 
-// Pinch and wheel gesture state operate on the same public viewport contract.
-QtObject {
+// Keep gesture methods and their state on the viewport throughout its lifetime.
+Item {
     required property var viewport
-    required property var image
+    required property Item gestureImage
     required property var viewportFrameAnimation
     property bool pinchFinishPending: false
-    property real inertiaProgress: 0
+    property real panInertiaProgress: 0
     property real inertiaScale: 1
     property point inertiaStart: Qt.point(0, 0)
     property point inertiaEnd: Qt.point(0, 0)
     property point inertiaTangent: Qt.point(0, 0)
-    onInertiaProgressChanged: updatePanInertia()
+    onPanInertiaProgressChanged: updatePanInertia()
+
+    // A 250 ms exponential time constant projects 1000 points/s to 250 points.
+    readonly property real touchDecay: 1 / 250
+    property real touchCoastDuration: 0
+
+    function startTouchCoast(vx, vy) {
+        viewport.viewportAnimation.stop()
+        inertiaScale = viewport.zoomScale
+        inertiaStart = Qt.point(gestureImage.x, gestureImage.y)
+        const speed = Math.hypot(vx, vy)
+        // Stop when less than half a physical pixel of free travel remains.
+        const terminalSpeed = 500 * touchDecay / viewport.devicePixelRatio
+        touchCoastDuration = Math.max(1, Math.log(speed / terminalSpeed) / touchDecay)
+        inertiaTangent = Qt.point(vx / (1000 * touchDecay), vy / (1000 * touchDecay))
+        inertiaEnd = Qt.point(fitViewerImageInViewportBoundsX(gestureImage.x + inertiaTangent.x),
+                              fitViewerImageInViewportBoundsY(gestureImage.y + inertiaTangent.y))
+        viewport.xAnimation.to = inertiaEnd.x
+        viewport.yAnimation.to = inertiaEnd.y
+        viewport.zoomAnimation.to = inertiaScale
+        viewport.viewportAnimation.startPan(touchCoastDuration)
+    }
 
     function startPanInertia(velocityX, velocityY) {
+        touchCoastDuration = 0
         const duration = 500
         viewport.viewportAnimation.stop()
         inertiaScale = viewport.zoomScale
-        inertiaStart = Qt.point(rawPanPosition(image.x, true, inertiaScale),
-                                rawPanPosition(image.y, false, inertiaScale))
+        inertiaStart = Qt.point(rawPanPosition(gestureImage.x, true, inertiaScale),
+                                rawPanPosition(gestureImage.y, false, inertiaScale))
         // Velocities were measured after resistance; the trajectory lives in
         // unresisted coordinates and is projected to the same 2:1 rubber band.
-        const rawVelocityX = velocityX * (image.x === fitViewerImageInViewportBoundsX(image.x) ? 1 : 2)
-        const rawVelocityY = velocityY * (image.y === fitViewerImageInViewportBoundsY(image.y) ? 1 : 2)
+        const rawVelocityX = velocityX * (gestureImage.x === fitViewerImageInViewportBoundsX(gestureImage.x) ? 1 : 2)
+        const rawVelocityY = velocityY * (gestureImage.y === fitViewerImageInViewportBoundsY(gestureImage.y) ? 1 : 2)
         inertiaTangent = Qt.point(rawVelocityX * duration / 1000,
                                  rawVelocityY * duration / 1000)
         inertiaEnd = Qt.point(fitViewerImageInViewportBoundsX(inertiaStart.x + inertiaTangent.x / 3),
@@ -36,16 +58,36 @@ QtObject {
     }
 
     function updatePanInertia() {
-        if (!image) return
+        if (!gestureImage) return
+        if (touchCoastDuration > 0) {
+            const travel = 1 - Math.exp(-touchDecay * touchCoastDuration * panInertiaProgress)
+            const x = inertiaStart.x + inertiaTangent.x * travel
+            const y = inertiaStart.y + inertiaTangent.y * travel
+            // At a boundary, bring any existing rubber-band displacement back
+            // to rest while maintaining 1:1 motion along the unconstrained axis.
+            const remaining = 1 - travel
+            gestureImage.x = fitViewerImageInViewportBoundsX(x) + remaining *
+                    (inertiaStart.x - fitViewerImageInViewportBoundsX(inertiaStart.x))
+            gestureImage.y = fitViewerImageInViewportBoundsY(y) + remaining *
+                    (inertiaStart.y - fitViewerImageInViewportBoundsY(inertiaStart.y))
+            const tolerance = 0.5 / viewport.devicePixelRatio
+            if (panInertiaProgress >= 1 || (panInertiaProgress > 0 &&
+                    Math.hypot(gestureImage.x - inertiaEnd.x, gestureImage.y - inertiaEnd.y) <= tolerance)) {
+                gestureImage.x = inertiaEnd.x
+                gestureImage.y = inertiaEnd.y
+                viewport.viewportAnimation.stop()
+            }
+            return
+        }
         // Cubic Hermite: release velocity at the start, zero velocity at the
         // bounded endpoint. An edge excursion and its return share this clock.
-        const t = inertiaProgress
+        const t = panInertiaProgress
         const startWeight = 2 * t * t * t - 3 * t * t + 1
         const tangentWeight = t * t * t - 2 * t * t + t
         const endWeight = 1 - startWeight
-        image.x = displayedPanPosition(inertiaStart.x * startWeight
+        gestureImage.x = displayedPanPosition(inertiaStart.x * startWeight
                     + inertiaTangent.x * tangentWeight + inertiaEnd.x * endWeight, true, inertiaScale)
-        image.y = displayedPanPosition(inertiaStart.y * startWeight
+        gestureImage.y = displayedPanPosition(inertiaStart.y * startWeight
                     + inertiaTangent.y * tangentWeight + inertiaEnd.y * endWeight, false, inertiaScale)
     }
 
@@ -63,8 +105,8 @@ QtObject {
         viewport.pinchStartZoomScale = viewport.zoomScale
         viewport.pinchStartCenterX = centerX
         viewport.pinchStartCenterY = centerY
-        viewport.pinchStartImagePointX = (centerX - image.x) / viewport.zoomScale
-        viewport.pinchStartImagePointY = (centerY - image.y) / viewport.zoomScale
+        viewport.pinchStartImagePointX = (centerX - gestureImage.x) / viewport.zoomScale
+        viewport.pinchStartImagePointY = (centerY - gestureImage.y) / viewport.zoomScale
     }
 
     function updatePinchZoom(scale) {
@@ -81,25 +123,13 @@ QtObject {
         let transitionProgress = Math.max(0,
                 Math.min(1, (fittedScale - transitionStartDistance - targetScale) / activeTransitionDistance))
 
-        if (viewport.pinchZoomOutToThumbnailsActive) {
-            if (transitionProgress > 0) {
-                viewport.pinchZoomOutToThumbnailsProgress = transitionProgress
-                viewport.pinchZoomOutToThumbnailsProgressed(transitionProgress)
-                return
-            }
-
-            viewport.pinchZoomOutToThumbnailsActive = false
-            viewport.pinchZoomOutToThumbnailsProgress = 0
-            viewport.pinchZoomOutToThumbnailsProgressed(0)
-        }
-
         let targetX = viewport.pinchStartCenterX - viewport.pinchStartImagePointX * targetScale
         let targetY = viewport.pinchStartCenterY - viewport.pinchStartImagePointY * targetScale
 
         viewport.zoomFitView = false
         viewport.zoomScale = targetScale
-        image.x = targetX
-        image.y = targetY
+        gestureImage.x = targetX
+        gestureImage.y = targetY
         viewport.zoomAnimation.to = targetScale
         viewport.xAnimation.to = targetX
         viewport.yAnimation.to = targetY
@@ -107,8 +137,8 @@ QtObject {
         viewport.forceShowScrollBars = true
         viewport.forceShowScrollBars = false
 
-        if (viewport.active && transitionProgress > 0) {
-            viewport.pinchZoomOutToThumbnailsActive = true
+        if (viewport.active && (transitionProgress > 0 || viewport.pinchZoomOutToThumbnailsActive)) {
+            viewport.pinchZoomOutToThumbnailsActive = transitionProgress > 0
             viewport.pinchZoomOutToThumbnailsProgress = transitionProgress
             viewport.pinchZoomOutToThumbnailsProgressed(transitionProgress)
         }
@@ -118,9 +148,8 @@ QtObject {
         pinchFinishPending = false
         viewport.pinchZoomActive = false
         if (viewport.pinchZoomOutToThumbnailsActive) {
-            let commit = viewport.pinchZoomOutToThumbnailsProgress >= viewport.pinchZoomOutToThumbnailsCommitProgress
             viewport.pinchZoomOutToThumbnailsActive = false
-            viewport.pinchZoomOutToThumbnailsFinished(commit)
+            viewport.pinchZoomOutToThumbnailsFinished(true)
             return
         }
 
@@ -214,8 +243,8 @@ QtObject {
         if (Math.abs(velocityX) > 20 || Math.abs(velocityY) > 20) {
             startPanInertia(velocityX, velocityY)
         } else {
-            viewport.xAnimation.to = fitViewerImageInViewportBoundsX(image.x)
-            viewport.yAnimation.to = fitViewerImageInViewportBoundsY(image.y)
+            viewport.xAnimation.to = fitViewerImageInViewportBoundsX(gestureImage.x)
+            viewport.yAnimation.to = fitViewerImageInViewportBoundsY(gestureImage.y)
             viewport.zoomAnimation.to = viewport.zoomScale
             viewport.xAnimation.duration = viewport.animationDuration
             viewport.yAnimation.duration = viewport.animationDuration
@@ -254,13 +283,13 @@ QtObject {
             beginWheelPan()
         viewport.viewportAnimation.stop()
 
-        let oldX = image.x
-        let oldY = image.y
-        let targetX = resistantPanPosition(image.x, deltaX, true)
-        let targetY = resistantPanPosition(image.y, deltaY, false)
+        let oldX = gestureImage.x
+        let oldY = gestureImage.y
+        let targetX = resistantPanPosition(gestureImage.x, deltaX, true)
+        let targetY = resistantPanPosition(gestureImage.y, deltaY, false)
 
-        image.x = targetX
-        image.y = targetY
+        gestureImage.x = targetX
+        gestureImage.y = targetY
         viewport.xAnimation.to = targetX
         viewport.yAnimation.to = targetY
         viewport.zoomAnimation.to = viewport.zoomScale
@@ -286,8 +315,8 @@ QtObject {
             return
         }
 
-        viewport.xAnimation.to = fitViewerImageInViewportBoundsX(image.x)
-        viewport.yAnimation.to = fitViewerImageInViewportBoundsY(image.y)
+        viewport.xAnimation.to = fitViewerImageInViewportBoundsX(gestureImage.x)
+        viewport.yAnimation.to = fitViewerImageInViewportBoundsY(gestureImage.y)
         viewport.zoomAnimation.to = viewport.zoomScale
         viewport.xAnimation.duration = viewport.animationDuration
         viewport.yAnimation.duration = viewport.animationDuration

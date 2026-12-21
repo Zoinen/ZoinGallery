@@ -305,6 +305,8 @@ set(ZOIN_CORE_SOURCES
     Decoders/JpegDecoder.cpp
     Decoders/JpegDecoder.h
     Decoders/ThumbnailPixelFormat.h
+    Decoders/IcnsCodec.cpp
+    Decoders/IcnsCodec.h
     Decoders/QtDecoder.cpp
     Decoders/QtDecoder.h
     Decoders/RawDecoder.cpp

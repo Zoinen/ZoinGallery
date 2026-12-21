@@ -9436,6 +9436,7 @@ private slots:
     void nativeScrollRetargetKeepsOneJob();
     void nativeScrollStopsAndFallsBack();
     void preciseAnimationClockPreservesQtTimeline();
+    void stockAnimationClockRestoresFractionalTicks();
     void nativeFiniteMotionUsesPreciseClock();
     void nativeIdenticalRetargetKeepsDeadline();
     void renderJobRegistrationFinishedAtFirstSync();
@@ -14667,11 +14668,21 @@ void MasonryLayoutModesTest::nativeScrollSurvivesMetadataRewrap() {
     qreal targetBefore = 0;
     qreal geometryDelta = 0;
     connect(layout, &MasonryLayout::rewrapAboutToBegin, this, [&] {
-        const auto leading = layout->indexesInViewportRect(0, 0, layout->width(), 1);
-        if (leading.isEmpty()) return;
-        anchor = leading.first().toInt();
+        // Masonry anchors the first row whose top is visible. The clipped
+        // row above it can change height by a physical pixel on reflow.
+        // Use the pose captured for this transaction, not a live hit test
+        // that may already see the next render-thread tick.
         capturedPose = layout->contentY();
-        phaseBefore = layout->indexGeometry(anchor).top() - capturedPose;
+        anchor = -1;
+        for (const auto &value : layout->visibleIndexes()) {
+            const int index = value.toInt();
+            const qreal offset = layout->indexGeometry(index).top() - capturedPose;
+            if (offset >= -.001 && offset < layout->height()) {
+                anchor = index;
+                phaseBefore = offset;
+                break;
+            }
+        }
         targetBefore = animation->to();
     });
     connect(layout, &MasonryLayout::rewrapFinished, this, [&] {
@@ -14832,8 +14843,16 @@ void MasonryLayoutModesTest::nativeScrollThumbFollowsCameraDuringGuiPause() {
     auto *leaf = bar->findChild<QQuickItem *>("galleryScrollBarHandle");
     QVERIFY(leaf);
     const QPointF origin = leaf->mapToItem(view.contentItem(), QPointF());
-    QVERIFY(qAbs(origin.x() * 1.75 - qRound(origin.x() * 1.75)) < .001);
-    QVERIFY(qAbs(origin.y() * 1.75 - qRound(origin.y() * 1.75)) < .001);
+    const auto *alignment = qobject_cast<ZoinGallery::PixelGridAlignment *>(
+        qmlAttachedPropertiesObject<ZoinGallery::PixelGridAlignment>(leaf, false));
+    QVERIFY(alignment);
+    QVERIFY(!bar->property("motionActive").toBool());
+    QVERIFY(alignment->isEnabled());
+    const QPointF pixels = origin * view.devicePixelRatio();
+    QVERIFY2(qAbs(pixels.x() - qRound(pixels.x())) < .001,
+             qPrintable(QString("Stopped thumb x=%1 px").arg(pixels.x(), 0, 'f', 6)));
+    QVERIFY2(qAbs(pixels.y() - qRound(pixels.y())) < .001,
+             qPrintable(QString("Stopped thumb y=%1 px").arg(pixels.y(), 0, 'f', 6)));
     QVERIFY(qAbs(leaf->width() * 1.75 - qRound(leaf->width() * 1.75)) < .001);
     QVERIFY(qAbs(leaf->height() * 1.75 - qRound(leaf->height() * 1.75)) < .001);
     QCOMPARE(leaf->mapToItem(view.contentItem(), {1, 0}) - origin, QPointF(1, 0));
@@ -15392,7 +15411,7 @@ void MasonryLayoutModesTest::preciseAnimationClockPreservesQtTimeline() {
         return available;
     };
     F4AnimationClockInterface api{1, sizeof(F4AnimationClockInterface), read};
-    GalleryAnimationClock clock;
+    GalleryAnimationClock clock(160);
     QCOMPARE(clock.deltaSeconds(6, &api), .006); // first sample establishes a domain
     sample = 6.25;
     QCOMPARE(clock.deltaSeconds(6, &api), .00625);
@@ -15421,7 +15440,7 @@ void MasonryLayoutModesTest::preciseAnimationClockPreservesQtTimeline() {
     api.size = sizeof(api);
     api.sample = nullptr;
     QCOMPARE(clock.deltaSeconds(6, &api), .006);
-    QCOMPARE(clock.deltaSeconds(6, nullptr), .006);
+    QCOMPARE(clock.deltaSeconds(6, nullptr), .00625);
     QCOMPARE(clock.deltaSeconds(-1, nullptr), 0.0);
     api.sample = read;
     sample = 100;
@@ -15432,6 +15451,37 @@ void MasonryLayoutModesTest::preciseAnimationClockPreservesQtTimeline() {
     auto replacement = api;
     sample = 20000;
     QCOMPARE(clock.deltaSeconds(6, &replacement), .006);
+}
+
+void MasonryLayoutModesTest::stockAnimationClockRestoresFractionalTicks() {
+    for (int hz : {60, 120, 144, 160, 240}) {
+        GalleryAnimationClock clock(hz);
+        for (int phase : {0, 1, 3, 7}) {
+            clock.reset();
+            int previous = phase * 1000 / hz;
+            for (int tick = 1; tick <= hz; ++tick) {
+                const int now = (phase + tick) * 1000 / hz;
+                QCOMPARE(clock.deltaSeconds(now - previous, nullptr), 1.0 / hz);
+                previous = now;
+            }
+        }
+    }
+
+    GalleryAnimationClock clock(160);
+    QCOMPARE(clock.deltaSeconds(6, nullptr), .00625);
+    QCOMPARE(clock.deltaSeconds(0, nullptr), 0.0);
+    QCOMPARE(clock.deltaSeconds(13, nullptr), .013);
+    QCOMPARE(clock.deltaSeconds(1, nullptr), .001);
+    QCOMPARE(clock.deltaSeconds(100, nullptr), .1);
+    clock.reset();
+    qreal elapsed = 0;
+    for (int i = 1; i <= 1000; ++i) {
+        elapsed += clock.deltaSeconds(6, nullptr);
+        QVERIFY(qAbs(elapsed - i * .006) < .001);
+    }
+    clock.reset();
+    QCOMPARE(clock.deltaSeconds(6, nullptr), .00625);
+    QCOMPARE(GalleryAnimationClock().deltaSeconds(6, nullptr), .006);
 }
 
 void MasonryLayoutModesTest::renderJobRegistrationFinishedAtFirstSync() {
@@ -15616,21 +15666,21 @@ void MasonryLayoutModesTest::nativeFiniteMotionUsesPreciseClock() {
     QTRY_VERIFY(animation->nativeRunning() && layout->contentY() > 5);
     QMutex mutex;
     QList<qreal> positions;
-    bool clockAvailable = false;
+    bool threaded = false;
     const auto rendered = connect(&view, &QQuickWindow::afterRendering, &view, [&] {
         QMutexLocker lock(&mutex);
-        clockAvailable = view.rendererInterface()->getResource(&view, "f4.animationClock.v1") != nullptr;
+        threaded = QThread::currentThread() != view.thread();
         auto *node = QQuickItemPrivate::get(layout->viewport())->itemNodeInstance;
         if (node && positions.size() < 128) positions.append(node->matrix()(1,3));
     }, Qt::DirectConnection);
     const auto disconnectRender = qScopeGuard([&] { disconnect(rendered); });
     QTest::qSleep(120);
     QList<qreal> captured;
-    bool hasClock;
-    { QMutexLocker lock(&mutex); captured = positions; hasClock = clockAvailable; }
+    bool separateRenderThread;
+    { QMutexLocker lock(&mutex); captured = positions; separateRenderThread = threaded; }
     animation->stop();
-    if (!hasClock)
-        QSKIP("Qt does not expose the optional precise animation clock");
+    if (!separateRenderThread)
+        QSKIP("Requires a render thread that can animate during a GUI pause");
     QVERIFY(captured.size() >= 6);
     const qreal expected = 500 / QGuiApplication::primaryScreen()->refreshRate();
     qreal worst = 0;

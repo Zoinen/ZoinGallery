@@ -5,16 +5,21 @@
 #include "GalleryAnimationClock.h"
 #include "GalleryItemMappingScope.h"
 
+#include <QtCore/private/qabstractanimation_p.h>
+#include <QtQml/private/qabstractanimationjob_p.h>
 #include <QtQuick/private/qquickanimatorjob_p.h>
 #include <QtQuick/private/qquickitem_p.h>
 #include <QtQuick/private/qquickclipnode_p.h>
 #include <QAbstractItemModel>
+#include <QCoreApplication>
 #include <QQuickWindow>
 #include <QSGTransformNode>
 #include <QSGRendererInterface>
 #include <QEvent>
 #include <QRunnable>
 #include <QScopeGuard>
+#include <QScreen>
+#include <QThread>
 #include <QTimer>
 #include <QtMath>
 #include <chrono>
@@ -49,6 +54,18 @@ struct GalleryScrollAnimationState {
 };
 
 namespace {
+
+// On stock Qt the first commit can precede the queued animator registration,
+// so the next frame repeats time zero. Finish just the idle render thread's
+// timer startup, as the bundled Qt animator controller does before node sync.
+void startPendingRenderTimer() {
+    auto *timer = QQmlAnimationTimer::instance(false);
+    if (!timer || !timer->hasStartAnimationPending() || timer->runningAnimationCount())
+        return;
+    timer->startAnimations();
+    if (auto *unified = QUnifiedTimer::instance(false))
+        QCoreApplication::sendPostedEvents(unified, QEvent::MetaCall);
+}
 
 QList<QQuickItem *> sceneParents(QQuickItem *surface) {
     QList<QQuickItem *> parents{surface};
@@ -127,6 +144,11 @@ public:
             auto *renderer = window->rendererInterface();
             _clock = renderer ? static_cast<const F4AnimationClockInterface *>(
                 renderer->getResource(window, "f4.animationClock.v1")) : nullptr;
+            if (!_clock && QThread::currentThread() != window->thread()) {
+                if (window->screen())
+                    _clockTimeline = GalleryAnimationClock(window->screen()->refreshRate());
+                startPendingRenderTimer();
+            }
             _clockResolved = true;
         }
         {

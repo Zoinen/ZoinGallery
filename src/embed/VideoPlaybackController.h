@@ -131,7 +131,7 @@ private:
     void updateSubtitleText(const QString &text);
     void updateSubtitleOffsetPercent(int percent, bool save);
     void resetTracks();
-    void saveProgress();
+    void saveProgress(bool flush = false);
     void resetPresentationClock();
 
     struct FrameMailbox {

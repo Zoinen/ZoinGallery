@@ -294,7 +294,7 @@ QtObject {
                 viewer.captureTransitionTarget(true)
             viewer.appliedPresentedIndex = viewer.presentedIndex
             viewer.appliedTierSignature = "video:" + viewer.presentedEntryId
-            viewer.synchronizeVideoPlayback()
+            viewer.synchronizeVideoPlayback(videoSource)
             return
         }
 
@@ -455,7 +455,14 @@ QtObject {
                 && !viewer.session.isImageAt(viewer.presentedIndex)
                 && !viewer.currentIsVideo)
             return
-        if (viewer.currentIsVideo || viewer.currentIsVector || imageViewport.zoomFitView && !viewer.sphericViewerMode
+        if (viewer.currentIsVideo) {
+            // A temporary docked video already has a poster and a playback
+            // request. Only navigation needs the adjacent image decode plan.
+            if (viewer.previewEntryId === "" || viewer.presentedIndex === viewer.session.currentIndex)
+                requestIndex(viewer.presentedIndex, 1, true)
+            return
+        }
+        if (viewer.currentIsVector || imageViewport.zoomFitView && !viewer.sphericViewerMode
                 && !viewer.nearestNeighbor) {
             requestIndex(viewer.presentedIndex, 1, true)
             viewer.refreshCurrentSource()

@@ -157,8 +157,12 @@ public slots:
         if (m_sourceDevice || m_lease) {
             releaseCurrentSource();
         }
+        // A new hover can supersede this request while the old decoder
+        // shuts down. Do not initialize a backend for an abandoned source.
+        if (cancellation && cancellation->isCanceled())
+            return;
         createPlayer();
-        if (!m_player) {
+        if (!m_player || (cancellation && cancellation->isCanceled())) {
             return;
         }
         m_generation = generation;
@@ -398,6 +402,8 @@ public slots:
 
 signals:
     void availabilityReady(bool available);
+    void fileSettingsReady(qulonglong generation, const QString &group,
+                           qint64 resumePosition, int subtitleOffset);
     void snapshotReady(qulonglong generation, const QString &state,
                        const QString &error, qint64 position,
                        qint64 duration, bool playing);
@@ -414,6 +420,9 @@ private:
             return;
         QSettings settings;
         settings.beginGroup(m_fileSettingsGroup);
+        emit fileSettingsReady(m_generation, m_fileSettingsGroup,
+            settings.value(QStringLiteral("positionMs")).toLongLong(),
+            settings.value(QStringLiteral("subtitleOffsetPercent")).toInt());
         bool valid = false;
         const int audio = settings.value(QStringLiteral("audio")).toInt(&valid);
         if (valid && audio >= 0 && audio < m_player->audioTracks().size())
@@ -641,6 +650,14 @@ VideoPlaybackController::VideoPlaybackController(
     connect(worker, &VideoPlaybackWorker::availabilityReady, this,
             &VideoPlaybackController::acceptAvailability,
             Qt::QueuedConnection);
+    connect(worker, &VideoPlaybackWorker::fileSettingsReady, this,
+            [this](qulonglong generation, const QString &group, qint64 position, int offset) {
+        if (generation != m_generation.load(std::memory_order_acquire))
+            return;
+        m_fileSettingsGroup = group;
+        m_resumePosition = position;
+        updateSubtitleOffsetPercent(offset, false);
+    }, Qt::QueuedConnection);
     connect(worker, &VideoPlaybackWorker::frameAvailable, this,
             &VideoPlaybackController::drainLatestFrame, Qt::QueuedConnection);
     connect(worker, &VideoPlaybackWorker::tracksReady, this,
@@ -673,7 +690,7 @@ VideoPlaybackController::VideoPlaybackController(
     connect(thread, &QThread::finished, worker, &QObject::deleteLater);
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
-            this, &VideoPlaybackController::saveProgress);
+            this, [this] { saveProgress(true); });
     thread->start();
 }
 
@@ -698,12 +715,6 @@ void VideoPlaybackController::openSource(const QVariantMap &source,
     }
     invalidateSource(true);
     m_sourceIdentity = identity;
-    m_fileSettingsGroup = fileSettingsGroup(source);
-    if (!m_fileSettingsGroup.isEmpty()) {
-        QSettings settings;
-        m_resumePosition = settings.value(m_fileSettingsGroup + QStringLiteral("/positionMs")).toLongLong();
-        updateSubtitleOffsetPercent(settings.value(m_fileSettingsGroup + QStringLiteral("/subtitleOffsetPercent")).toInt(), false);
-    }
     m_progressTimer.start();
     m_cancellation = QSharedPointer<ImageSourceCancellation>::create();
     const qulonglong generation = m_generation.load(std::memory_order_acquire);
@@ -947,15 +958,23 @@ void VideoPlaybackController::acceptSnapshot(
     emit changed();
 }
 
-void VideoPlaybackController::saveProgress() {
+void VideoPlaybackController::saveProgress(bool flush) {
     if (!m_pendingProgress || m_fileSettingsGroup.isEmpty())
         return;
-    QSettings settings;
-    const QString key = m_fileSettingsGroup + QStringLiteral("/positionMs");
-    if (*m_pendingProgress > 0)
-        settings.setValue(key, *m_pendingProgress);
+    const auto write = [group = m_fileSettingsGroup, position = *m_pendingProgress] {
+        QSettings settings;
+        const QString key = group + QStringLiteral("/positionMs");
+        if (position > 0)
+            settings.setValue(key, position);
+        else
+            settings.remove(key);
+    };
+    // Queue writes before the next open on the same worker. Reopening a clip
+    // immediately must see its saved position even on a slow settings store.
+    if (flush || !m_worker)
+        write();
     else
-        settings.remove(key);
+        QMetaObject::invokeMethod(m_worker, write, Qt::QueuedConnection);
     m_pendingProgress.reset();
     m_progressTimer.restart();
 }

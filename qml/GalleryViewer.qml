@@ -20,9 +20,12 @@ FocusScope {
         requestClose()
     }
     signal presentationCloseRequested()
+    function initialPresentationIndex() {
+        if (!session) return -1
+        return previewEntryId !== "" ? session.indexForEntryId(previewEntryId) : session.currentIndex
+    }
     function applyPreviewEntry() {
-        if (!session) return
-        const index = previewEntryId !== "" ? session.indexForEntryId(previewEntryId) : session.currentIndex
+        const index = initialPresentationIndex()
         if (index >= 0 && (index !== presentedIndex || session.entryIdAt(index) !== presentedEntryId)) {
             resetViewerNavigation()
             setPresentedIndex(index, false)
@@ -121,7 +124,7 @@ FocusScope {
     property string pendingAuthorityEntryId: ""
     property int pendingPreviousViewportAttempts: 0
 
-    function synchronizeVideoPlayback() {
+    function synchronizeVideoPlayback(videoSource) {
         if (!session || typeof session.videoPlaybackController === "undefined")
             return
         const playback = session.videoPlaybackController
@@ -131,7 +134,8 @@ FocusScope {
         if (currentIsVideo && typeof session.videoSourceAt === "function") {
             if (!videoPlaybackInitializationAllowed)
                 return
-            const source = session.videoSourceAt(presentedIndex)
+            const source = videoSource === undefined
+                    ? session.videoSourceAt(presentedIndex) : videoSource
             if (source && source.identity)
                 playback.openSource(source, videoPlaybackMode)
             else
@@ -726,7 +730,7 @@ FocusScope {
                 && playbackSession.videoPlaybackController)
             playbackSession.videoPlaybackController.stop()
         playbackSession = session
-        presentedIndex = session ? session.currentIndex : -1
+        presentedIndex = initialPresentationIndex()
         presentedEntryId = session && presentedIndex >= 0
                 ? session.entryIdAt(presentedIndex) : ""
         appliedPresentedIndex = -1
@@ -741,7 +745,7 @@ FocusScope {
     Component.onCompleted: {
         playbackSession = session
         if (!customContent) {
-            presentedIndex = session ? session.currentIndex : -1
+            presentedIndex = initialPresentationIndex()
             presentedEntryId = session && presentedIndex >= 0
                     ? session.entryIdAt(presentedIndex) : ""
             refreshCurrentSource(appliedPresentedIndex !== presentedIndex,

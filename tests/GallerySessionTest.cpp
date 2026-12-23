@@ -234,6 +234,9 @@ struct PlaybackTestProviderState {
     std::atomic_int rangeReads{0};
     std::atomic_int materializations{0};
     std::atomic_int releasedLeases{0};
+    std::atomic_bool openedOnGuiThread{false};
+    QSemaphore unblock;
+    bool blockOpen = false;
 };
 
 class PlaybackTestLease final : public ZoinGallery::ImageSourceLease {
@@ -285,7 +288,13 @@ public:
         const ZoinGallery::ImageSourceDescriptor &,
         const QSharedPointer<ZoinGallery::ImageSourceCancellation>
             &cancellation) override {
+        if (QThread::currentThread() == QCoreApplication::instance()->thread())
+            state->openedOnGuiThread = true;
         ++state->materializations;
+        if (state->openedOnGuiThread)
+            return {};
+        if (state->blockOpen && !state->unblock.tryAcquire(1, 5000))
+            return {};
         if (cancellation && cancellation->isCanceled()) {
             return {};
         }
@@ -1658,6 +1667,37 @@ private slots:
         QVERIFY(playback.subtitleText().isEmpty());
     }
 
+    void videoSwitchWhileProviderIsBlocked() {
+        const QString path = QStringLiteral(ZOIN_TEST_VIDEO_PATH);
+        auto provider = QSharedPointer<PlaybackTestProvider>::create(path);
+        provider->state->blockOpen = true;
+        const auto unblock = qScopeGuard([&] { provider->state->unblock.release(); });
+        ZoinGallery::VideoPlaybackController playback(provider);
+        QTRY_VERIFY(playback.available());
+        const QVariantMap slow{{"identity", "slow"}, {"sourceKind", "external"},
+            {"resourceId", "remote-video"}, {"sourceKey", "remote-video"},
+            {"contentVersion", "v1"}, {"storageClass", "remote"},
+            {"accessProfile", "materialized"}, {"displayName", "slow.mp4"}};
+        playback.openSource(slow, "manual");
+        QTRY_COMPARE(provider->state->materializations.load(), 1);
+        QVERIFY(!provider->state->openedOnGuiThread.load());
+        for (int i = 0; i < 20; ++i) {
+            auto next = slow;
+            next["identity"] = QString::number(i);
+            playback.openSource(next, "manual");
+        }
+        bool inputProcessed = false;
+        QMetaObject::invokeMethod(&playback, [&] {
+            playback.openSource({{"identity", "last"}, {"path", path}}, "manual");
+            inputProcessed = true;
+        }, Qt::QueuedConnection);
+        QTRY_VERIFY_WITH_TIMEOUT(inputProcessed, 1000);
+        QCOMPARE(playback.state(), QStringLiteral("loading"));
+        provider->state->unblock.release();
+        QTRY_COMPARE_WITH_TIMEOUT(playback.state(), QStringLiteral("ready"), 5000);
+        QCOMPARE(provider->state->materializations.load(), 1);
+    }
+
     void videoTracksPersistPerFileAcrossProcesses() {
         const QString directory = qEnvironmentVariable("ZOIN_TRACK_RESTORE_TEST_DIR");
         if (directory.isEmpty()) {
@@ -1693,6 +1733,10 @@ private slots:
         const auto open = [&](const QString &folder) {
             const QString path = QDir(directory).filePath(folder + "/video.mkv");
             playback.openSource({{"identity", path + stage}, {"path", path}}, "manual");
+            // Opening only queues work. The previous file's state is cleared
+            // immediately and the worker supplies the new settings before ready.
+            QCOMPARE(playback.resumePosition(), 0);
+            QCOMPARE(playback.subtitleOffsetPercent(), 0);
             QTRY_COMPARE(playback.state(), "ready");
             QTRY_COMPARE(playback.audioTracks().size(), 2);
             QTRY_COMPARE(playback.subtitleTracks().size(), 2);

@@ -15,6 +15,10 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef Q_OS_MACOS
+void exerciseMacDirectPinch(QQuickView &view, QQuickItem *viewport);
+#endif
+
 namespace {
 
 class SquareImageProvider final : public QQuickImageProvider {
@@ -1105,6 +1109,11 @@ private slots:
     void nativeScaleShaderIsPixelExactThroughFractionalNavigation();
     void interactiveGeometryIsContinuousAndSettlesToPixelGrid();
     void trackpadPanAndPinchShareGestureLifetime();
+    void twoFingerZoomTracksMovingCenter();
+    void flickDistanceFollowsReleaseVelocity();
+#ifdef Q_OS_MACOS
+    void sidecarDirectTouchesMovePinch();
+#endif
     void panResistanceMatchesPointerTravel_data();
     void panResistanceMatchesPointerTravel();
     void centeredMinificationKeepsItsPhysicalCenter_data();
@@ -2011,3 +2020,95 @@ void ReusableViewerPrimitivesTest::panResistanceMatchesPointerTravel() {
         QTRY_VERIFY(!viewport->property("viewportAnimationRunning").toBool());
     }
 }
+
+void ReusableViewerPrimitivesTest::twoFingerZoomTracksMovingCenter()
+{
+    QQuickView view;
+    view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
+    auto *root = createRoot(view, R"QML(
+        import QtQuick
+        import ZoinGallery
+        FlickableZoomable {
+            width: 640; height: 420; active: true
+            function prepare() {
+                originalSize = Qt.size(1200, 900)
+                setViewport(2, -500, -400)
+            }
+        }
+    )QML", QStringLiteral("MovingPinch.qml"));
+    QVERIFY(root);
+    view.show();
+    QTRY_VERIFY(view.isExposed());
+    QVERIFY(QMetaObject::invokeMethod(root, "prepare"));
+    auto *image = root->property("image").value<QQuickItem *>();
+    QVERIFY(image);
+    auto *device = QTest::createTouchDevice();
+    auto touch = QTest::touchEvent(&view, device, false);
+    touch.press(0, QPoint(240, 200)).press(1, QPoint(400, 200)).commit();
+    touch.move(0, QPoint(215, 200)).move(1, QPoint(425, 200)).commit();
+    QTRY_VERIFY(root->property("pinchZoomActive").toBool());
+    const auto anchor = (QPointF(320, 200) - image->position()) / root->property("zoomScale").toReal();
+    const qreal before = root->property("zoomScale").toReal();
+    touch.move(0, QPoint(235, 230)).move(1, QPoint(445, 230)).commit();
+    QTRY_VERIFY(QLineF(image->position() + anchor * before, QPointF(340, 230)).length() < 1);
+    touch.move(0, QPoint(200, 210)).move(1, QPoint(500, 210)).commit();
+    QTRY_VERIFY(root->property("zoomScale").toReal() > before);
+    const qreal scale = root->property("zoomScale").toReal();
+    QVERIFY(QLineF(image->position() + anchor * scale, QPointF(350, 210)).length() < 1);
+    touch.release(0, QPoint(200, 210)).release(1, QPoint(500, 210)).commit();
+    QTRY_VERIFY(!root->property("pinchZoomActive").toBool());
+}
+
+void ReusableViewerPrimitivesTest::flickDistanceFollowsReleaseVelocity()
+{
+    QQuickView view;
+    view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
+    auto *root = createRoot(view, R"QML(
+        import QtQuick
+        import ZoinGallery
+        FlickableZoomable {
+            width: 640; height: 420; active: true
+            function flick() {
+                originalSize = Qt.size(2000, 1500)
+                setViewport(2, -1200, -900)
+                startTouchCoast(1000, -500)
+            }
+        }
+    )QML", QStringLiteral("TouchCoast.qml"));
+    QVERIFY(root);
+    QVERIFY(QMetaObject::invokeMethod(root, "flick"));
+    auto *x = root->property("xAnimation").value<QObject *>();
+    auto *y = root->property("yAnimation").value<QObject *>();
+    QVERIFY(x && y);
+    QVERIFY(qAbs(x->property("to").toReal() - (-1200 + 250.0)) < 0.1);
+    QVERIFY(qAbs(y->property("to").toReal() - (-900 - 125.0)) < 0.1);
+}
+
+#ifdef Q_OS_MACOS
+void ReusableViewerPrimitivesTest::sidecarDirectTouchesMovePinch()
+{
+    if (QGuiApplication::platformName() != QStringLiteral("cocoa"))
+        QSKIP("Needs a Cocoa window");
+    QQuickView view;
+    view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
+    auto *root = createRoot(view, R"QML(
+        import QtQuick
+        import ZoinGallery
+        import ZoinGallery.Native
+        FlickableZoomable {
+            id: viewport
+            width: 640; height: 420; active: true
+            ViewerWheelArea { anchors.fill: parent; directTouchTarget: viewport }
+            PanelDoubleTapArea { objectName: "testPanel"; x: 120; y: 40; width: 100; height: 100 }
+            Component.onCompleted: {
+                originalSize = Qt.size(2000, 1500)
+                setViewport(2, -500, -400)
+            }
+        }
+    )QML", QStringLiteral("SidecarDirectTouch.qml"));
+    QVERIFY(root);
+    view.show();
+    QTRY_VERIFY(view.isExposed());
+    exerciseMacDirectPinch(view, qobject_cast<QQuickItem *>(root));
+}
+#endif

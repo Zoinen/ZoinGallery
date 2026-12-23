@@ -115,7 +115,7 @@ GalleryPanelFacade {
     // All five presentations expose the same zoom paths. Compact text modes
     // adjust row pitch in two-pixel steps; Grid and Icons delegate their steps
     // to GalleryViewportItem so each action crosses one cell-count boundary.
-    readonly property bool densityAdjustmentEnabled: true
+    property bool densityAdjustmentEnabled: true
     // GUI mode owns smooth wheel scrolling and the reusable middle-button
     // auto-scroll gesture. The host can opt into the terminal contract.
     property string mouseWheelMode: "gui"

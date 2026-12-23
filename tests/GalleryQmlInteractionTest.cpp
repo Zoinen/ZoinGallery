@@ -3417,12 +3417,9 @@ private slots:
                 color: "#334455"
                 property int closeCount: 0
                 property rect viewerImageRect: viewer.currentViewerImageGeometry()
-                function beginPinch(progress) {
-                    viewer.updatePinchClose(progress)
-                }
-                function finishPinch(commit) {
-                    viewer.finishPinchClose(commit)
-                }
+                function beginPinch() { viewer.flickableArea.beginPinchZoom(210, 170) }
+                function scalePinch(factor) { viewer.flickableArea.updatePinchZoom(factor) }
+                function finishPinch() { viewer.flickableArea.finishPinchZoom() }
                 function resetViewer() { viewer.resetView() }
                 function closeOrdinary() { viewer.requestClose() }
                 function reopenViewer() {
@@ -3802,8 +3799,16 @@ private slots:
         QTRY_COMPARE(viewer->property("transitionProgress").toReal(), 1.0);
         QTest::qWait(120);
 
-        QVERIFY(QMetaObject::invokeMethod(rootObject, "beginPinch",
-                                          Q_ARG(QVariant, 0.5)));
+        const QRectF fit = rootObject->property("viewerImageRect").toRectF();
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "beginPinch"));
+        const QPointF anchor(210, 170);
+        for (qreal scale : {0.72, 0.63, 0.56, 0.48, 0.68, 0.50}) {
+            QVERIFY(QMetaObject::invokeMethod(rootObject, "scalePinch", Q_ARG(QVariant, scale)));
+            const QRectF actual = rootObject->property("viewerImageRect").toRectF();
+            QVERIFY(qAbs(actual.width() - fit.width() * scale) < 1);
+            QVERIFY(QLineF(actual.topLeft(), anchor + (fit.topLeft() - anchor) * scale).length() < 1);
+            QCOMPARE(viewer->property("pinchCloseActive").toBool(), scale < 0.64);
+        }
         QVERIFY(viewer->property("pinchCloseActive").toBool());
         QCOMPARE(transitionFrame->x(), 0.0);
         QCOMPARE(transitionFrame->y(), 0.0);
@@ -3814,28 +3819,15 @@ private slots:
         QCOMPARE(viewport->width(), 640.0);
         QCOMPARE(viewport->height(), 420.0);
 
-        const QRectF start =
-            viewer->property("pinchCloseStartGeometry").toRectF();
-        const QRectF target =
-            viewer->property("pinchCloseTargetGeometry").toRectF();
-        const QRectF halfway =
-            rootObject->property("viewerImageRect").toRectF();
-        const qreal eased = std::sin(std::acos(-1.0) / 4.0);
-        QVERIFY(qAbs(halfway.x()
-                     - (start.x() + (target.x() - start.x()) * eased)) < 1.0);
-        QVERIFY(qAbs(halfway.y()
-                     - (start.y() + (target.y() - start.y()) * eased)) < 1.0);
-        QVERIFY(qAbs(halfway.width()
-                     - (start.width()
-                        + (target.width() - start.width()) * eased)) < 1.0);
-        QCOMPARE(viewerBackground->property("opacity").toReal(), 0.5);
+        QVERIFY(viewerBackground->opacity() > 0 && viewerBackground->opacity() < 1);
         const qreal viewerOpacity =
             viewerBackground->property("opacity").toReal();
         const qreal panelOpacity = sourcePanel->property("opacity").toReal();
         QCOMPARE(1 - (1 - viewerOpacity) * (1 - panelOpacity), 1.0);
 
-        QVERIFY(QMetaObject::invokeMethod(rootObject, "finishPinch",
-                                          Q_ARG(QVariant, false)));
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "scalePinch", Q_ARG(QVariant, 0.65)));
+        QVERIFY(!viewer->property("pinchCloseActive").toBool());
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "finishPinch"));
         QVERIFY(!viewer->property("pinchCloseActive").toBool());
         QTRY_VERIFY(viewport->property("zoomFitView").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(
@@ -3844,10 +3836,11 @@ private slots:
             1000);
         QCOMPARE(rootObject->property("closeCount").toInt(), 0);
 
-        QVERIFY(QMetaObject::invokeMethod(rootObject, "beginPinch",
-                                          Q_ARG(QVariant, 0.5)));
-        QVERIFY(QMetaObject::invokeMethod(rootObject, "finishPinch",
-                                          Q_ARG(QVariant, true)));
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "beginPinch"));
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "scalePinch", Q_ARG(QVariant, 0.639)));
+        const QRectF release = rootObject->property("viewerImageRect").toRectF();
+        QVERIFY(QMetaObject::invokeMethod(rootObject, "finishPinch"));
+        QCOMPARE(rootObject->property("viewerImageRect").toRectF(), release);
         QCOMPARE(rootObject->property("closeCount").toInt(), 0);
         QVERIFY(viewer->property("viewerContentVisible").toBool());
         QTRY_COMPARE_WITH_TIMEOUT(rootObject->property("closeCount").toInt(),
@@ -4673,6 +4666,23 @@ private slots:
         QVERIFY(wheel(0, 0, Qt::ScrollEnd, false));
         if (deadline) {
             const QPointF released = image->position();
+#ifdef Q_OS_MACOS
+            // Feed an irregular OS tail, including an independently stationary axis.
+            // Inside the bounds every sample is consumed at its supplied magnitude.
+            QVERIFY(wheel(3, 3, Qt::ScrollBegin, true));
+            QVERIFY(wheel(7, 0, Qt::ScrollMomentum, true));
+            QVERIFY(wheel(0, -2, Qt::ScrollMomentum, true));
+            if (!returnToEdge)
+                QCOMPARE(image->position(), released + QPointF(10, 1));
+            const QPointF last = image->position();
+            QVERIFY(wheel(0, 0, Qt::ScrollEnd, true));
+            QTRY_VERIFY(!viewport->property("wheelPanActive").toBool());
+            QTRY_VERIFY(!viewport->property("viewportAnimationRunning").toBool());
+            if (!returnToEdge)
+                QCOMPARE(image->position(), last);
+            else if (start.isNull())
+                QCOMPARE(image->position(), QPointF());
+#else
             QElapsedTimer elapsed;
             elapsed.start();
             QVERIFY(wheel(3, 3, Qt::ScrollBegin, true));
@@ -4709,6 +4719,7 @@ private slots:
             QTest::qWait(150);
             QVERIFY(!viewport->property("viewportAnimationRunning").toBool());
             QCOMPARE(image->position(), settled);
+#endif
             auto *leaf = viewport->findChild<QQuickItem *>("galleryViewerImageShader");
             QVERIFY(leaf);
             const QPointF origin = leaf->mapToItem(view.contentItem(), QPointF());

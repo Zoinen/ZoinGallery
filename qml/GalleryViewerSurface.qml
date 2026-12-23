@@ -423,6 +423,7 @@ PixelGridScope {
     }
 
     ViewerWheelArea {
+        directTouchTarget: viewportItem.pinchZoomEnabled && viewportItem.active && viewportItem.visible ? viewportItem : null
         id: wheelInput
         anchors.fill: parent
         enabled: !root.viewer.customContent

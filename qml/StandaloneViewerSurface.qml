@@ -365,6 +365,7 @@ Item {
     }
 
     ViewerWheelArea {
+        directTouchTarget: flickableArea.pinchZoomEnabled && flickableArea.active && flickableArea.visible ? flickableArea : null
         id: viewerWheelArea
         anchors.fill: parent
         enabled: surface.shell.state === "viewer"

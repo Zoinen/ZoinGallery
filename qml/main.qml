@@ -303,6 +303,7 @@ MainWindow {
             }
             StandalonePanelsSurface {
                 id: thumbnailsPanels
+                enabled: root.state === "thumbnails"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 catalogSession: gallerySession

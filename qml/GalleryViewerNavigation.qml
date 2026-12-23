@@ -302,6 +302,13 @@ QtObject {
             return Qt.point(deltaX, deltaY)
         motion.wheelPanFinishTimer.stop()
         if (!recordVelocity) {
+            if (Qt.platform.os === "osx") {
+                // AppKit already integrated the release velocity into this delta.
+                viewport.wheelPanLastTime = 0
+                const remaining = viewport.panBy(deltaX, deltaY, false)
+                motion.wheelPanFinishTimer.restart()
+                return remaining
+            }
             // The first OS momentum event releases our single coast. Its tail
             // cannot move the image again or start another return animation.
             viewport.finishWheelPan()
@@ -373,6 +380,8 @@ QtObject {
             return true
         }
         if (effectivePhase === ViewerWheelArea.ScrollEnd) {
+            if (Qt.platform.os === "osx")
+                viewport.wheelPanLastTime = 0
             if (!viewer.viewerNavigationGestureActive) {
                 if (!viewport.zoomFitView)
                     scheduleWheelPanFallbackFinish()
@@ -445,8 +454,8 @@ QtObject {
         const effectivePhase = kinetic
                 && phase === ViewerWheelArea.ScrollBegin
                 ? ViewerWheelArea.ScrollMomentum : phase
-        const deltaX = wheelDeltaPixels(pixelDeltaX, angleDeltaX)
-        const deltaY = wheelDeltaPixels(pixelDeltaY, angleDeltaY)
+        const deltaX = hasPixelDelta ? pixelDeltaX : wheelDeltaPixels(pixelDeltaX, angleDeltaX)
+        const deltaY = hasPixelDelta ? pixelDeltaY : wheelDeltaPixels(pixelDeltaY, angleDeltaY)
         if (consumeMomentumState(
                     kinetic, effectivePhase, deltaX, deltaY)
                 || consumeWheelPhase(effectivePhase)

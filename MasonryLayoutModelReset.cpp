@@ -537,6 +537,7 @@ void MasonryLayout::onModelAboutToBeReset() {
         _delegateCatalogGeneration = 1;
     }
     releaseResetSlotItems();
+    _rowMetadataDeadline.stop();
     _lightweightRewrapPending = false;
     ++_lightweightRewrapGeneration;
     _resetSlotPresentationMode = _presentationMode;
@@ -944,7 +945,7 @@ void MasonryLayout::scheduleLightweightRewrap() {
     });
 }
 
-bool MasonryLayout::commitReadyMasonryRows() {
+bool MasonryLayout::commitReadyMasonryRows(bool allowPartial) {
     if (_containedPreview) {
         bool changed = false;
         for (auto &brick : _bricks) {
@@ -976,8 +977,10 @@ bool MasonryLayout::commitReadyMasonryRows() {
         entries.append({.originalSize = size,
                         .lineBreakAfter = brick.lineBreakAfter});
     }
-    if (!pending)
+    if (!pending) {
+        _rowMetadataDeadline.stop();
         return false;
+    }
     ZoinGallery::GalleryLayoutRequest request;
     request.mode = ZoinGallery::GalleryPresentationMode::Masonry;
     request.viewportSize = QSizeF(qMax<qreal>(0, width() - _paddingLeft - _paddingRight),
@@ -993,6 +996,7 @@ bool MasonryLayout::commitReadyMasonryRows() {
     request.singleRow = layoutMode() == CalcLayoutSingleRow;
     const auto candidate = ZoinGallery::JustifiedMasonryStrategy::layout(request, entries);
     bool changed = false;
+    bool waitingForNeighbor = false;
     for (int first = 0; first < _bricks.size();) {
         int last = first + 1;
         while (last < _bricks.size() && candidate.cells[last].row == candidate.cells[first].row)
@@ -1013,9 +1017,22 @@ bool MasonryLayout::commitReadyMasonryRows() {
             }
         }
         int applied = 0;
-        if (ready) {
+        if (!ready && !allowPartial) {
+            // A slow peer (including the wrap lookahead) must not indefinitely
+            // hide a visible image whose dimensions have already arrived.
+            for (int index = first; index < last; ++index) {
+                const auto &brick = _bricks[index];
+                if (brick.modelIsImage && !brick.masonryGeometryReady
+                    && !brick.modelKnownSize.isEmpty()) {
+                    waitingForNeighbor = true;
+                    break;
+                }
+            }
+        } else {
             for (int index = first; index < last; ++index) {
                 MasonryBrick &brick = _bricks[index];
+                if (!ready && brick.modelKnownSize.isEmpty())
+                    continue;
                 const QSize size = !thumbnailsEnabled()
                     || brick.modelKnownSize.isEmpty()
                     ? GridView_Folder.toSize() : brick.modelKnownSize;
@@ -1043,6 +1060,10 @@ bool MasonryLayout::commitReadyMasonryRows() {
         }
         first = last;
     }
+    if (!waitingForNeighbor)
+        _rowMetadataDeadline.stop();
+    else if (!_rowMetadataDeadline.isActive() && diagnosticMasonryDelayMs() == 0)
+        _rowMetadataDeadline.start();
     return changed;
 }
 

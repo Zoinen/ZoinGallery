@@ -2329,9 +2329,12 @@ private slots:
         }
         const auto countOrange = [](const QImage &capture) {
             int result = 0;
+            // Display P3 readback can encode the same orange differently.
             for (int y=0;y<capture.height();++y)
-                for (int x=0;x<capture.width();++x)
-                    result += capture.pixelColor(x,y) == QColor("orange");
+                for (int x=0;x<capture.width();++x) {
+                    const auto c = capture.pixelColor(x,y);
+                    result += c.red() > 220 && c.green() > 140 && c.green() < 195 && c.blue() < 85;
+                }
             return result;
         };
         const QImage before = view.grabWindow();
@@ -11077,7 +11080,12 @@ private slots:
         options.persistentCache = false;
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
         auto *session = runtime->createExternalSession("masonry-marked-bricks");
-        QVERIFY(session->applyExternalCatalog(plainCatalog(3), 1));
+        auto catalog = plainCatalog(3);
+        auto folder = catalog[2].toMap();
+        folder["isDir"] = true;
+        folder["name"] = "Music";
+        catalog[2] = folder;
+        QVERIFY(session->applyExternalCatalog(catalog, 1));
         QVERIFY(session->applyExternalState("layout-entry-0", 0,
             QStringList{"layout-entry-0", "layout-entry-1"}, 1));
         auto *panel = qobject_cast<QQuickItem *>(createPanel(view, session, "masonryMarkedSession"));
@@ -11105,16 +11113,14 @@ private slots:
         QCOMPARE(surface0->property("visualBorderColor").value<QColor>(), accent);
         QCOMPARE(surface0->property("visualBorderWidth").toReal(), 1.0);
         QCOMPARE(surface1->property("visualBorderWidth").toReal(), 0.0);
-        const QColor captionTint = caption0->property("color").value<QColor>();
-        QCOMPARE(caption1->property("color").value<QColor>(), captionTint);
-        QVERIFY(captionTint.red() > captionTint.green() && captionTint.green() > captionTint.blue());
+        for (auto *caption : {caption0, caption1, caption2})
+            QVERIFY(!caption->isVisible());
 
         session->setCurrentIndex(2);
         QTRY_COMPARE(surface2->property("color").value<QColor>(), QColor("#1d5888"));
         QCOMPARE(surface0->property("visualBorderWidth").toReal(), 0.0);
         QCOMPARE(surface0->property("color").value<QColor>(), fill);
-        QVERIFY(caption2->property("color").value<QColor>().blue()
-                > caption2->property("color").value<QColor>().red());
+        QVERIFY(!caption2->isVisible());
 
         const QImage frame = view.grabWindow();
         QVERIFY(!frame.isNull());
@@ -11127,8 +11133,7 @@ private slots:
             QCOMPARE(label->mapToScene(QPointF(1, 0)) - origin, QPointF(1, 0));
             QCOMPARE(label->mapToScene(QPointF(0, 1)) - origin, QPointF(0, 1));
         }
-        // The preview backdrop can darken the fill in the composited frame.
-        // Verify the rendered tint both in the brick and under its caption.
+        // The marked tile's tint continues through the unpainted caption.
         for (const auto *item : {surface1, caption1}) {
             const QPoint point = (item->mapToScene(QPointF(10, item->height() / 2))
                                   * dpr).toPoint();
@@ -13669,6 +13674,12 @@ private slots:
         }
         QVERIFY(session->applyExternalCatalog(catalog, 1, {
             {QStringLiteral("metadataDeferred"), true}}));
+        const bool stallNeighbor = mode == "masonry" && delay == "0" && imageSize.height() > 1;
+        if (stallNeighbor) {
+            auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
+            QVERIFY(model);
+            model->suspendPreviewReads(true);
+        }
         auto *panel = createPanel(view, session, QStringLiteral("publicationSession"), mode);
         QVERIFY(panel);
         auto *layout = panel->findChild<MasonryLayout *>(QStringLiteral("galleryViewportItem"));
@@ -13717,6 +13728,18 @@ private slots:
         }
         auto *decoder = runtime->findChild<DecodeManager *>();
         QVERIFY(decoder);
+        if (stallNeighbor) {
+            // A cached photo must not stay hidden indefinitely when its
+            // neighbour never sends dimensions. Still coalesce quick batches.
+            decoder->imageInfoReady(infos.first());
+            QTest::qWait(80);
+            QVERIFY(thumbnail()->property("source").toUrl().isEmpty());
+            QTRY_COMPARE_WITH_TIMEOUT(thumbnail()->property("source").toUrl().toString(),
+                                      file->imageIdUrl(), 1500);
+            QVERIFY(layout->indexGeometry(0).height() > layout->indexGeometry(0).width());
+            QVERIFY(layout->itemForIndex(1));
+            QVERIFY(!layout->itemForIndex(1)->property("masonryGeometryReady").toBool());
+        }
         decoder->imagesInfoReady(infos);
         if (mode == QStringLiteral("masonry")) {
             if (delay != "0") {

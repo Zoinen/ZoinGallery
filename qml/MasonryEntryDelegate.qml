@@ -32,6 +32,8 @@ Item {
         Rectangle {
             objectName: "galleryMasonryLabelBackground-" + content.entry.viewIndex
             anchors.fill: parent
+            // Icon captions sit below the artwork and need no contrast layer.
+            visible: content.entry.thumbnailReady
             color: content.entry.highlightLabelBackground
             radius: 3
         }

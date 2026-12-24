@@ -38,9 +38,11 @@ engine-scoped providers and bounded decode scheduler; independent
 `GalleryViewer` components. External sessions accept an authoritative catalog
 from a host such as f4 and never scan or mutate the filesystem themselves.
 
-External masonry catalogs commit newly read image dimensions by complete visual
-row, including the final partial row. Future row boundaries are calculated with
-the real dimensions and one resolved lookahead entry, not placeholder widths.
+External masonry catalogs normally commit newly read image dimensions by complete
+visual row, including the final partial row. Future row boundaries use the real
+dimensions and one resolved lookahead entry. When a neighbor stalls, a 500 ms
+deadline allows known images to appear while unresolved entries retain their
+placeholders. Later metadata updates still refine the layout.
 Completion order does not matter, and an
 unreadable image settles with placeholder geometry after retries are exhausted.
 The optional `metadataSettled` role passes through `GalleryCatalogModel`; older

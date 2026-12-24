@@ -47,6 +47,17 @@ MasonryLayout::MasonryLayout(QQuickItem *parent)
     : QQuickItem(parent),
       _layoutBands(_geometryIndex.bands()) {
     _iconLabelFont = QGuiApplication::font();
+    _rowMetadataDeadline.setSingleShot(true);
+    _rowMetadataDeadline.setInterval(500);
+    connect(&_rowMetadataDeadline, &QTimer::timeout, this, [this] {
+        if (_presentationMode != Masonry || !canUseLightweightRows()
+            || _sparseCatalogRows || !thumbnailsEnabled() || diagnosticMasonryDelayMs() > 0)
+            return;
+        if (commitReadyMasonryRows(true)) {
+            rewrap(false);
+            planViewportThumbnails(_overscanIndexSet);
+        }
+    });
     QSettings set;
     const int persistedMode = set.value(
         QStringLiteral("layout/presentationMode"),

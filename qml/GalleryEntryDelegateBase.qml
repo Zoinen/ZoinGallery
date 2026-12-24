@@ -27,6 +27,7 @@ BrickItem {
     // Temporary visual aid shared by every mode, including folder previews.
     property bool debugLayoutZones: panelRoot.debugLayoutZones
     readonly property Item thumbnailItem: sharedPreview.thumbnailItem
+    readonly property bool thumbnailReady: sharedPreview.thumbnailReady
     readonly property Item previewContainerItem: sharedPreview
     readonly property real paintedContentHeight:
         folderPreviewActive ? height : (modeVisual.item ? modeVisual.item.paintedHeight : height)

@@ -7,6 +7,7 @@
 #include <QFont>
 #include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
@@ -684,7 +685,7 @@ private:
     QVariantMap visualSnapshotForIndex(int index) const;
     void updateVisualSnapshotForIndex(int index);
     void scheduleLightweightRewrap();
-    bool commitReadyMasonryRows();
+    bool commitReadyMasonryRows(bool allowPartial = false);
     static int diagnosticMasonryDelayMs();
     void flushLightweightRewrap();
     void zoom(bool in);
@@ -743,6 +744,7 @@ private:
     int _metadataSettledRole = -1;
     int _visualSnapshotRole = -1;
     bool _lightweightRewrapPending = false;
+    QTimer _rowMetadataDeadline;
     quint64 _lightweightRewrapGeneration = 0;
     bool _sparseCatalogRows = false;
     QVector<ZoinGallery::GalleryLayoutGroup> _groupRanges;

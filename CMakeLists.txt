@@ -323,6 +323,8 @@ set(ZOIN_CORE_SOURCES
     Decoders/HeicDecoder.h
     Decoders/PagedImageDocument.cpp
     Decoders/PagedImageDocument.h
+    Decoders/TextThumbnail.cpp
+    Decoders/TextThumbnail.h
     Decoders/PagedRasterSources.cpp
     Decoders/AvifPageSource.cpp
     src/embed/GalleryPageController.cpp

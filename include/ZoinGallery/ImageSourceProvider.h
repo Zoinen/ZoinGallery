@@ -152,6 +152,14 @@ public:
         const ImageSourceDescriptor &source,
         const QSharedPointer<ImageSourceCancellation> &cancellation) = 0;
 
+    // Optional rendered first page. Only requested by document thumbnail
+    // workers after a persistent cache miss, never by the image viewer.
+    virtual ImageSourceReadResult renderDocumentThumbnail(
+        const ImageSourceDescriptor &,
+        const QSharedPointer<ImageSourceCancellation> &) {
+        return {.errorString = QStringLiteral("document thumbnails unavailable")};
+    }
+
     virtual ImageSourceProbeResult probeEmbedded(
         const ImageSourceDescriptor &source,
         const QSharedPointer<ImageSourceCancellation> &cancellation) {

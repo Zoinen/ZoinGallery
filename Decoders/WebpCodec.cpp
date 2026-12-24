@@ -162,21 +162,8 @@ QImage decodeForThumbnailResize(const QByteArray &data, QSize bounds) {
     return decodeImage(data, {}, bounds);
 }
 
-QByteArray encode(const QImage &image, float quality, bool lossless) {
-    if (image.isNull()) {
-        return {};
-    }
-
-    WebPConfig config;
-    if (!WebPConfigPreset(&config, WEBP_PRESET_PHOTO, qBound(0.0F, quality, 100.0F))) {
-        return {};
-    }
-    config.method = 3;
-    config.lossless = lossless ? 1 : 0;
-    config.thread_level = 1;
-    config.alpha_quality = 100;
-    config.exact = 1;
-    if (!WebPValidateConfig(&config)) {
+static QByteArray encodeImage(const QImage &image, const WebPConfig &config) {
+    if (image.isNull() || !WebPValidateConfig(&config)) {
         return {};
     }
 
@@ -195,7 +182,7 @@ QByteArray encode(const QImage &image, float quality, bool lossless) {
     picture.height = pixels.height();
     // Lossless WebP needs RGB input; importing through YUV would discard
     // chroma detail before lossless compression even starts.
-    picture.use_argb = lossless ? 1 : 0;
+    picture.use_argb = config.lossless;
 
     QByteArray output;
     picture.writer = writeWebp;
@@ -206,6 +193,26 @@ QByteArray encode(const QImage &image, float quality, bool lossless) {
     const int encoded = imported ? WebPEncode(&config, &picture) : 0;
     WebPPictureFree(&picture);
     return encoded ? output : QByteArray();
+}
+
+QByteArray encode(const QImage &image, float quality, bool lossless) {
+    WebPConfig config;
+    if (!WebPConfigPreset(&config, WEBP_PRESET_PHOTO, qBound(0.0F, quality, 100.0F)))
+        return {};
+    config.method = 3;
+    config.lossless = lossless ? 1 : 0;
+    config.thread_level = 1;
+    config.alpha_quality = 100;
+    config.exact = 1;
+    return encodeImage(image, config);
+}
+
+QByteArray encodeFastLossless(const QImage &image) {
+    WebPConfig config;
+    if (!WebPConfigInit(&config) || !WebPConfigLosslessPreset(&config, 1))
+        return {};
+    config.exact = 1;
+    return encodeImage(image, config);
 }
 
 }

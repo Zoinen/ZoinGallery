@@ -1,4 +1,5 @@
 #include "ExternalCatalogModelPrivate.h"
+#include "Decoders/TextThumbnail.h"
 #include "PersistentDerivedImageCache.h"
 #include "ExternalDirectoryPreviews.h"
 
@@ -196,7 +197,7 @@ ImageFile *ExternalCatalogModel::ensureItem(int row) const {
     if (!entry->thumbnailProviderId.isEmpty()) {
         item->setImageId(entry->thumbnailProviderId);
     }
-    if (entry->originalSize.isValid() && !entry->videoThumbnailFailed) {
+    if (entry->originalSize.isValid() && !entry->thumbnailFailed) {
         item->setFullSize(entry->originalSize);
     }
     entry->item = item;
@@ -269,7 +270,7 @@ QVariantMap ExternalCatalogModel::visualSnapshot(int row) const {
         {QStringLiteral("folderPreviewRevision"), entry->directoryPreviewRevision},
         {QStringLiteral("isVector"), isVectorSource(entry->imageInfo)},
         {QStringLiteral("vectorSource"), entry->vectorSource ? entry->vectorSource->url.toString() : QString()},
-        {QStringLiteral("vectorState"), entry->videoThumbnailFailed ? QStringLiteral("failed") : entry->vectorSource ? QStringLiteral("ready") : QStringLiteral("loading")},
+        {QStringLiteral("vectorState"), entry->thumbnailFailed ? QStringLiteral("failed") : entry->vectorSource ? QStringLiteral("ready") : QStringLiteral("loading")},
         {QStringLiteral("isImage"), entry->thumbnailPresentation()},
         {QStringLiteral("thumbnailKind"), entry->thumbnailKind},
         {QStringLiteral("imageDimensionsKnown"), entry->thumbnailPresentation() && !entry->originalSize.isEmpty()},
@@ -360,7 +361,7 @@ QVariant ExternalCatalogModel::data(const QModelIndex &index, int role) const {
     case FileListModel::IsImageRole:
         return entry->thumbnailPresentation();
     case FileListModel::ImageFullSizeRole:
-        return entry->videoThumbnailFailed ? QSize{} : entry->originalSize;
+        return entry->thumbnailFailed ? QSize{} : entry->originalSize;
     case FileListModel::FolderViewRole:
         return directoryPreviewAvailable(index.row());
     case FileListModel::LastModifiedRole:
@@ -378,7 +379,7 @@ QVariant ExternalCatalogModel::data(const QModelIndex &index, int role) const {
     case EntryNameRole:
         return entry->name;
     case KnownImageSizeRole:
-        return entry->videoThumbnailFailed ? QSize{} : entry->originalSize;
+        return entry->thumbnailFailed ? QSize{} : entry->originalSize;
     case MetadataSettledRole:
         return entry->metadataSettled;
     case VisualSnapshotRole:
@@ -496,6 +497,13 @@ bool ExternalCatalogModel::catalogMatches(
 }
 
 void ExternalCatalogModel::restoreCachedMetadata(Entry &entry) {
+    if (entry.documentThumbnail()) {
+        entry.originalSize = entry.imageInfo.imageSize = TextThumbnail::PageSize;
+        entry.metadataSettled = true;
+        if (entry.item && !entry.thumbnailFailed)
+            entry.item->setFullSize(entry.originalSize);
+        return;
+    }
     const bool videoPlaceholder = entry.thumbnailKind == QStringLiteral("video")
         && entry.originalSize == QSize(16, 9);
     if (isVectorSource(entry.imageInfo) || !entry.image || (entry.originalSize.isValid() && !videoPlaceholder)
@@ -505,7 +513,7 @@ void ExternalCatalogModel::restoreCachedMetadata(Entry &entry) {
     entry.metadataSettled = true;
     if (entry.item) {
         entry.item->setInfo(entry.imageInfo);
-        entry.item->setFullSize(entry.videoThumbnailFailed ? QSize{} : entry.originalSize);
+        entry.item->setFullSize(entry.thumbnailFailed ? QSize{} : entry.originalSize);
     }
     if (entry.imageInfo.fileFieldsRead && entry.source.isValid()) {
         emit fileFieldsRead(QVariantMap{

@@ -31,6 +31,12 @@ public:
     QSharedPointer<ImageSourceLease> materialize(
         const ImageSourceDescriptor &source,
         const QSharedPointer<ImageSourceCancellation> &cancellation) override;
+    ImageSourceReadResult renderDocumentThumbnail(
+        const ImageSourceDescriptor &source,
+        const QSharedPointer<ImageSourceCancellation> &cancellation) override {
+        return _provider ? _provider->renderDocumentThumbnail(source, cancellation)
+                         : ImageSourceReadResult{.errorString = QStringLiteral("no provider")};
+    }
     ImageSourceProbeResult probeEmbedded(
         const ImageSourceDescriptor &source,
         const QSharedPointer<ImageSourceCancellation> &cancellation) override;

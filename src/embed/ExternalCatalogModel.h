@@ -215,9 +215,18 @@ private:
         bool directory = false;
         bool image = false;
         VectorSourcePtr vectorSource;
-        bool videoThumbnailFailed = false;
-        bool thumbnailPresentation() const { return image && !videoThumbnailFailed; }
+        bool thumbnailFailed = false;
         QString thumbnailKind;
+        // Text has panel pixels but must never enter a viewer, EXIF or
+        // embedded-preview pass. Keep image false for these entries.
+        bool documentThumbnail() const {
+            return !directory && source.isValid()
+                && (thumbnailKind == QStringLiteral("text") || thumbnailKind == QStringLiteral("office"));
+        }
+        bool supportsThumbnail() const { return image || documentThumbnail(); }
+        bool thumbnailPresentation() const {
+            return supportsThumbnail() && !thumbnailFailed;
+        }
         bool selected = false;
         qint64 mtimeNs = 0;
         qint64 size = -1;
@@ -332,7 +341,7 @@ private:
                                const QImage &image);
     void handleImageReadFailed(const ImageDecodeRequest &request);
     void markViewerDecodeFailed(const QList<int> &rows);
-    void markVideoThumbnailFailed(const QList<int> &rows);
+    void markThumbnailFailed(const QList<int> &rows);
     void pruneViewerDecodeFailures();
     void handleThumbnailFrameAvailable(const QString &sourceIdentity,
                                        const QString &versionToken,

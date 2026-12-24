@@ -1872,6 +1872,87 @@ private slots:
         QCOMPARE(capture.pixelColor(pixel), folderColor);
     }
 
+    void textThumbnailPages() {
+        if (!qEnvironmentVariableIsSet("ZOIN_TEST_NATIVE_RENDERER"))
+            QSKIP("The masonry thumbnail shader needs a native renderer");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QVariantList catalog;
+        for (const QString &name : {QStringLiteral("Review.md"), QStringLiteral("Notes.txt")}) {
+            QFile file(directory.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("# Weekly review\n\n**Milestones** for the next release\n\n"
+                       "- Preview a document\n- Scroll through the folder\n- Reopen the panel\n\n"
+                       "## Заметки\n\nПервая строка. Вторая строка.\n\n"
+                       "    sample = 20\n    width = sample * 2\n");
+            file.close();
+            auto row = catalogEntry(catalog.size(), file.fileName());
+            row["isImage"] = false;
+            row["thumbnailKind"] = "text";
+            catalog.append(row);
+        }
+        QQuickView view;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine());
+        auto *session = runtime->createExternalSession("text-pages");
+        QVERIFY(session->applyExternalCatalog(catalog, 1));
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(view, session, "textPageSession"));
+        QVERIFY(panel);
+        view.setResizeMode(QQuickView::SizeRootObjectToView);
+        view.resize(640, 470);
+        const qreal dpr = view.devicePixelRatio();
+        panel->setProperty("devicePixelRatio", dpr);
+        panel->setProperty("showCursor", false);
+        panel->setProperty("animateLayoutChanges", false);
+        panel->setProperty("density", 260);
+        QVERIFY(setPanelObjectProperties(panel, "metrics", {{"panelFontFamily", "Segoe UI"}}));
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_COMPARE_WITH_TIMEOUT(runtime->thumbnailCacheStoreCount(), 2u, 5000);
+        for (int i = 0; i < 2; ++i) {
+            QQuickItem *image = nullptr;
+            QTRY_VERIFY((image = findVisualItem(panel, QString("galleryThumbnailImage-%1").arg(i))));
+            QTRY_COMPARE(image->property("status").toInt(), 1);
+        }
+        QSignalSpy presented(&view, &QQuickWindow::frameSwapped);
+        view.update();
+        QTRY_VERIFY(!presented.isEmpty());
+        const QImage capture = view.grabWindow();
+        QVERIFY(!capture.isNull());
+        if (qEnvironmentVariableIsSet("ZOIN_TEXT_THUMBNAIL_CAPTURE"))
+            QVERIFY(capture.save(qEnvironmentVariable("ZOIN_TEXT_THUMBNAIL_CAPTURE")));
+        for (int i = 0; i < 2; ++i) {
+            auto *image = findVisualItem(panel, QString("galleryThumbnailImage-%1").arg(i));
+            auto *shader = findVisualItem(panel, QString("galleryThumbnailShader-%1").arg(i));
+            auto *caption = findVisualItem(panel, QString("galleryMasonryLabel-%1").arg(i));
+            for (auto *leaf : {image, shader, caption}) {
+                QVERIFY(leaf);
+                const auto origin = leaf->mapToItem(view.contentItem(), QPointF());
+                const auto physical = origin * dpr;
+                const auto description = QString("%1 at %2,%3 px (DPR %4)").arg(leaf->objectName())
+                    .arg(physical.x()).arg(physical.y()).arg(dpr);
+                QVERIFY2(qAbs(physical.x() - qRound(physical.x())) < .01
+                         && qAbs(physical.y() - qRound(physical.y())) < .01, qPrintable(description));
+                QCOMPARE(leaf->mapToItem(view.contentItem(), {1, 0}) - origin, QPointF(1, 0));
+                QCOMPARE(leaf->mapToItem(view.contentItem(), {0, 1}) - origin, QPointF(0, 1));
+            }
+            const auto topLeft = shader->mapToItem(view.contentItem(), QPointF()) * dpr;
+            const auto area = QRect(topLeft.toPoint(), (shader->size() * dpr).toSize());
+            for (const qreal edge : {shader->width() * dpr, shader->height() * dpr})
+                QVERIFY(qAbs(edge - qRound(edge)) < .01);
+            const QRect sample(area.topLeft() + QPoint(8, 8), QSize(area.width() - 16, area.height() / 3));
+            QVERIFY(capture.rect().contains(sample));
+            int ink = 0, paper = 0;
+            for (int y = sample.top(); y <= sample.bottom(); ++y) {
+                for (int x = sample.left(); x <= sample.right(); ++x) {
+                    const int light = qGray(capture.pixel(x, y));
+                    ink += light < 150;
+                    paper += light > 220;
+                }
+            }
+            QVERIFY(ink > 100);
+            QVERIFY(paper > sample.width() * sample.height() / 2);
+        }
+    }
+
     void compactThumbnailCorners_data() {
         QTest::addColumn<QString>("mode");
         for (const auto *mode : {"icons", "details", "columns"})

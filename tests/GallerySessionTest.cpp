@@ -7,6 +7,7 @@
 #include "ViewerImageCache.h"
 #include "Decoders/HeicDecoder.h"
 #include "Decoders/RawBitmapPreview.h"
+#include "Decoders/TextThumbnail.h"
 #include "FileListModel.h"
 #include "GalleryViewModel.h"
 #include "GalleryEntryVisual.h"
@@ -190,12 +191,30 @@ public:
     explicit MaterializingTestProvider(QString path)
         : _path(std::move(path)) {}
 
+    std::atomic_int documentRenders{0};
+    ZoinGallery::ImageSourceReadResult renderDocumentThumbnail(
+        const ZoinGallery::ImageSourceDescriptor &source,
+        const QSharedPointer<ZoinGallery::ImageSourceCancellation> &) override {
+        ++documentRenders;
+        if (source.contentVersion == "revision-2")
+            return {.endOfFile = true};
+        QImage page(ZoinGallery::TextThumbnail::PageSize, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        page.setPixelColor(60, 120, Qt::blue);
+        QBuffer buffer;
+        buffer.open(QIODevice::WriteOnly);
+        page.save(&buffer, "PNG");
+        return {.data = buffer.data(), .endOfFile = true};
+    }
+
     ZoinGallery::ImageSourceReadResult readRange(
         const ZoinGallery::ImageSourceDescriptor &, qint64 offset,
         qint64 length,
         const QSharedPointer<ZoinGallery::ImageSourceCancellation>
             &cancellation) override {
         ++rangeReads;
+        lastOffset = offset;
+        lastLength = length;
         if (cancellation && cancellation->isCanceled()) {
             return {.errorString = QStringLiteral("canceled")};
         }
@@ -223,6 +242,8 @@ public:
 
     std::atomic_int materializations{0};
     std::atomic_int rangeReads{0};
+    std::atomic<qint64> lastOffset{-1};
+    std::atomic<qint64> lastLength{-1};
     QString lastResourceId;
 
 private:
@@ -761,6 +782,219 @@ private slots:
         ZoinGallery::GalleryRuntime::registerTypes();
         QVERIFY(_cacheDirectory.isValid());
         QVERIFY(ZoinGallery::StorageLocations::configureCacheRoot(_cacheDirectory.path()));
+    }
+
+    void textThumbnailContent() {
+        using ZoinGallery::TextThumbnail::render;
+        const auto plain = QStringLiteral("notes.txt");
+        const auto markdown = QStringLiteral("readme.md");
+        QVERIFY(render(" \r\n\t", plain).isNull());
+        QVERIFY(render(QByteArrayView("a\0b", 3), plain).isNull());
+        const auto title = QStringLiteral("Заметки").toUtf8();
+        QCOMPARE(render(QByteArray::fromHex("fffe170430043c04350442043a043804"), plain),
+                 render(title, plain));
+        QCOMPARE(render(title + QByteArray::fromHex("d0"), plain), render(title, plain));
+        QVERIFY(render("## Heading", markdown) != render("## Heading", plain));
+        // The first non-space character is beyond the layout limit.
+        QVERIFY(render(QByteArray(1536, ' ') + "x", plain).isNull());
+    }
+
+#if QT_CONFIG(textmarkdownreader)
+    void textThumbnailMarkdownResources() {
+        using ZoinGallery::TextThumbnail::render;
+        const auto name = QStringLiteral("notes.md");
+        QTemporaryDir dir;
+        QImage photo(40, 40, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        const QString path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        const QByteArray url = QUrl::fromLocalFile(path).toEncoded();
+        QCOMPARE(render("![photo](" + url + ")", name), render("photo", name));
+        QCOMPARE(render("!![photo](" + url + ")", name), render("!photo", name));
+        QCOMPARE(render("See ![](" + url + ")here", name), render("See here", name));
+        QVERIFY(render("`![photo](file)`", name) != render("`[photo](file)`", name));
+        const QImage link = render("[Link](https://example.org)", name);
+        int blueInk = 0;
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 120; ++x) {
+                const QRgb color = link.pixel(x, y);
+                blueInk += qBlue(color) > qRed(color) + 60 && qGray(color) < 130;
+            }
+        QVERIFY(blueInk > 10);
+    }
+#endif
+
+    void textThumbnailsReadOnePrefixPerRevision_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("markdown") << QStringLiteral("Notes.MD");
+        QTest::newRow("plain") << QStringLiteral("notes.txt");
+        QTest::newRow("office") << QStringLiteral("report.DOC");
+    }
+
+    void textThumbnailsReadOnePrefixPerRevision() {
+        QFETCH(QString, name);
+        QTemporaryDir directory;
+        QFile file(directory.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("# Heading\n\n**Bold** and plain text\n\n- Item one\n- Item two\n");
+        file.write(QByteArray(1024 * 1024, 'x'));
+        file.close();
+        auto provider = QSharedPointer<MaterializingTestProvider>::create(file.fileName());
+        auto row = entry("notes", 0, name);
+        const bool office = name.endsWith(".DOC");
+        row["thumbnailKind"] = office ? "office" : "text";
+        row["size"] = file.size();
+        row["resourceId"] = "opaque";
+        row["sourceKey"] = file.fileName();
+        row["contentVersion"] = "revision-1";
+        row["versionStrength"] = "strong";
+        row["accessProfile"] = "nativeRange";
+        row.remove("localPath");
+
+        QImage original;
+        for (bool warm : {false, true}) {
+            QQmlEngine engine;
+            ZoinGallery::RuntimeOptions options;
+            options.imageSourceProvider = provider;
+            auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+            QVERIFY(runtime);
+            auto *manager = runtime->findChild<DecodeManager *>();
+            QVERIFY(manager);
+            manager->setImageCacheMode(CacheUsageMode::On);
+            QSignalSpy ready(manager, &DecodeManager::imageReady);
+            auto *left = runtime->createExternalSession("notes-left");
+            auto *right = runtime->createExternalSession("notes-right");
+            QVERIFY(left->applyExternalCatalog({row}, 1));
+            QVERIFY(right->applyExternalCatalog({row}, 1));
+            QVERIFY(!left->isImageAt(0));
+            QVERIFY(!left->isViewableAt(0));
+            auto *a = qobject_cast<ZoinGallery::ExternalCatalogModel *>(left->model());
+            auto *b = qobject_cast<ZoinGallery::ExternalCatalogModel *>(right->model());
+            QVERIFY(a && b);
+            const int role = a->roleNames().key("imageFileRole", -1);
+            auto *item = a->index(0).data(role).value<ImageFile *>();
+            auto *other = b->index(0).data(role).value<ImageFile *>();
+            QVERIFY(item && other);
+            QVERIFY(item->isImage() && !item->isViewerImage());
+            QVERIFY(!item->fullSize().isEmpty());
+            a->requestImageMetadata({0}, true);
+            a->decodeImages({{.info = item->info(), .targetSize = QSize(32, 32)}});
+            b->decodeImages({{.info = other->info(), .targetSize = QSize(850, 900)}});
+            QTRY_VERIFY_WITH_TIMEOUT(!item->imageIdUrl().isEmpty(), 5000);
+            QCOMPARE(other->imageIdUrl(), item->imageIdUrl());
+            QCOMPARE(runtime->thumbnailCacheCoalescedRequestCount(), 1u);
+            QCOMPARE(ready.size(), 1);
+            QCOMPARE(ready.first().at(2).value<DecodedImageInfo>().isFromCache, warm);
+            const auto request = ready.first().at(0).value<ImageDecodeRequest>();
+            const QImage page = ready.first().at(1).value<QImage>();
+            QCOMPARE(page.size(), item->fullSize());
+            QVERIFY(page.width() >= 400);
+            if (warm)
+                QCOMPARE(page.convertToFormat(QImage::Format_RGB32), original);
+            else
+                original = page.convertToFormat(QImage::Format_RGB32);
+            QTRY_VERIFY_WITH_TIMEOUT(PersistentDerivedImageCache::hasImage(request), 5000);
+            a->decodeImages({{.info = item->info(), .targetSize = QSize(1200, 900)}});
+            QCOMPARE(runtime->thumbnailCacheHitCount(), 1u);
+            QCOMPARE(runtime->thumbnailCacheStoreCount(), 1u);
+            QCOMPARE(provider->rangeReads.load(), office ? 0 : 1);
+            QCOMPARE(provider->documentRenders.load(), office ? 1 : 0);
+            if (office) {
+                QCOMPARE(page.pixelColor(60, 120), QColor(Qt::blue));
+                QCOMPARE(request.thumbnailTransformKey, QStringLiteral("office-page-v1"));
+            } else {
+                QCOMPARE(provider->lastOffset.load(), 0);
+                QVERIFY(provider->lastLength > 0 && provider->lastLength <= 4096);
+            }
+            QCOMPARE(provider->materializations.load(), 0);
+            if (warm) {
+                // A new, binary revision of the same length restores the file
+                // icon instead of repeatedly trying to render the bad prefix.
+                QVERIFY(file.open(QIODevice::ReadWrite));
+                QCOMPARE(file.write(QByteArray(4096, '\0')), 4096);
+                file.close();
+                row["contentVersion"] = "revision-2";
+                QVERIFY(left->applyExternalCatalog({row}, 2));
+                auto *updated = a->index(0).data(role).value<ImageFile *>();
+                QVERIFY(updated && updated->imageIdUrl().isEmpty());
+                a->decodeImages({{.info = updated->info(), .targetSize = QSize(120, 100)}});
+                QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 2, 5000);
+                QVERIFY(!updated->isImage());
+                QVERIFY(updated->imageIdUrl().isEmpty());
+                a->decodeImages({{.info = updated->info(), .targetSize = QSize(256, 256)}});
+                QCOMPARE(runtime->thumbnailCacheStoreCount(), 1u);
+                QCOMPARE(provider->rangeReads.load(), office ? 0 : 2);
+                QCOMPARE(provider->documentRenders.load(), office ? 2 : 0);
+                QCOMPARE(provider->materializations.load(), 0);
+            }
+            runtime->shutdown();
+        }
+    }
+
+    void textThumbnailDirectoryBenchmark() {
+        const QString path = qEnvironmentVariable("ZOIN_TEXT_THUMBNAIL_DIRECTORY");
+        if (path.isEmpty())
+            QSKIP("Set ZOIN_TEXT_THUMBNAIL_DIRECTORY to benchmark a local folder");
+        const auto files = QDir(path).entryInfoList({"*.md", "*.txt"}, QDir::Files | QDir::Readable);
+        QVariantList rows;
+        for (const auto &file : files) {
+            if (rows.size() == 64)
+                break;
+            if (file.size() == 0)
+                continue;
+            auto row = entry(QString::number(rows.size()), rows.size(), file.fileName());
+            row["localPath"] = file.absoluteFilePath();
+            row["thumbnailKind"] = "text";
+            row["size"] = file.size();
+            row["contentVersion"] = QString::number(file.lastModified().toMSecsSinceEpoch());
+            rows.append(row);
+        }
+        QVERIFY(!rows.isEmpty());
+        for (bool warm : {false, true}) {
+            QQmlEngine engine;
+            auto *runtime = ZoinGallery::GalleryRuntime::install(&engine);
+            auto *manager = runtime->findChild<DecodeManager *>();
+            manager->setImageCacheMode(CacheUsageMode::On);
+            auto *session = runtime->createExternalSession("text-bench");
+            QVERIFY(session->applyExternalCatalog(rows, 1));
+            auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
+            const int role = model->roleNames().key("imageFileRole", -1);
+            QList<ImageDecodeRequest> requests, delivered;
+            for (int i = 0; i < rows.size(); ++i) {
+                auto *item = model->index(i).data(role).value<ImageFile *>();
+                requests.append({.info = item->info(), .targetSize = QSize(320, 400), .highPriority = true});
+            }
+            QElapsedTimer timer;
+            qint64 readyNs = 0;
+            int hits = 0;
+            QEventLoop wait;
+            connect(manager, &DecodeManager::imageReady, &wait,
+                    [&](const ImageDecodeRequest &request, const QImage &image, const DecodedImageInfo &info) {
+                if (!image.isNull()) {
+                    delivered.append(request);
+                    hits += info.isFromCache;
+                    readyNs = timer.nsecsElapsed();
+                    if (delivered.size() == requests.size())
+                        wait.quit();
+                }
+            });
+            timer.start();
+            model->decodeImages(requests);
+            QTimer::singleShot(10000, &wait, &QEventLoop::quit);
+            if (delivered.size() < requests.size())
+                wait.exec();
+            QCOMPARE(delivered.size(), requests.size());
+            QCOMPARE(hits, warm ? requests.size() : 0);
+            timer.restart();
+            model->decodeImages(requests);
+            const qint64 memoryNs = timer.nsecsElapsed();
+            QCOMPARE(runtime->thumbnailCacheHitCount(), quint64(requests.size()));
+            qInfo() << "THUMB_BENCH" << (warm ? "disk" : "cold") << "pages" << requests.size()
+                    << "ready_ms" << readyNs / 1e6 << "memory_ms" << memoryNs / 1e6;
+            for (const auto &request : delivered)
+                QTRY_VERIFY_WITH_TIMEOUT(PersistentDerivedImageCache::hasImage(request), 5000);
+            runtime->shutdown();
+        }
     }
 
     void folderPreviewNaturalSortCanRunConcurrently() {

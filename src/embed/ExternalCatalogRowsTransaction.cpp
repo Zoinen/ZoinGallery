@@ -54,7 +54,7 @@ bool ExternalCatalogRowsTransaction::sameInputs(
     // Compare authoritative inputs, not derived decoder/preview state.
     // Replaying one immutable row must retain its facade, pixels, vector
     // lease, decoded dimensions and definitive failure state.
-    if (!previous.videoThumbnailFailed && incoming.imageInfo.isCached) {
+    if (!previous.thumbnailFailed && incoming.imageInfo.isCached) {
         const auto &oldInfo = previous.imageInfo;
         const auto &newInfo = incoming.imageInfo;
         const bool geometryProgress = incoming.metadataSettled
@@ -170,8 +170,8 @@ bool ExternalCatalogRowsTransaction::collectChangedRoles(
     changed(FileListModel::SelectedRole, previous->selected != incoming.selected);
     changed(FileListModel::LastModifiedRole, previous->mtimeNs != incoming.mtimeNs);
     changed(FileListModel::FileSizeRole, previous->size != incoming.size);
-    const QSize previousSize = previous->videoThumbnailFailed ? QSize{} : previous->originalSize;
-    const QSize incomingSize = incoming.videoThumbnailFailed ? QSize{} : incoming.originalSize;
+    const QSize previousSize = previous->thumbnailFailed ? QSize{} : previous->originalSize;
+    const QSize incomingSize = incoming.thumbnailFailed ? QSize{} : incoming.originalSize;
     // Settling an unknown-size image releases the complete-row geometry
     // barrier even when its final size remains empty (file-icon fallback).
     const bool geometryChanged = previousSize != incomingSize

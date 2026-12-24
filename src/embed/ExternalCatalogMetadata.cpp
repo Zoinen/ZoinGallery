@@ -295,7 +295,7 @@ void ExternalCatalogMetadataTransaction::scheduleChangedSource(
 void ExternalCatalogMetadataTransaction::updateImageInfo(
     ExternalCatalogModel::Entry &entry, const QVariantMap &value,
     bool changedSource) {
-    if (changedSource) entry.videoThumbnailFailed = false;
+    if (changedSource) entry.thumbnailFailed = false;
     ImageInfo imageInfo = changedSource ? ImageInfo{} : entry.imageInfo;
     imageInfo.path = entry.sourceIdentity;
     imageInfo.source = entry.source;

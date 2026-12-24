@@ -3,6 +3,7 @@
 #include <QSvgRenderer>
 #include "Decoders/ImageDecoderInterface.h"
 #include "Decoders/PagedImageDocument.h"
+#include "Decoders/TextThumbnail.h"
 #include "DisplayColorSpace.h"
 #include "ViewerResampler.h"
 #include "src/embed/DecodeSizePolicy.h"
@@ -122,6 +123,15 @@ bool ThumbnailLoader::readImage(ImageData &result) {
 
 QImage ThumbnailLoader::decode(const ImageData &imageData, DecodedImageInfo &decodedInfo) {
     const auto &info = imageData.request.info;
+    if (info.thumbnailKind == QStringLiteral("office")) {
+        decodedInfo.decoderUsed = QStringLiteral("office");
+        return normalizeToDisplayColorSpace(QImage::fromData(imageData.data, "PNG"));
+    }
+    if (info.thumbnailKind == QStringLiteral("text")) {
+        decodedInfo.decoderUsed = QStringLiteral("text");
+        return normalizeToDisplayColorSpace(
+            ZoinGallery::TextThumbnail::render(imageData.data, info.formatHint()));
+    }
     if (ZoinGallery::PagedImageDocument::usesPageThumbnail(info.formatHint())) {
         ZoinGallery::PageError error;
         auto document = ZoinGallery::PagedImageDocument::open(info.path, info.formatHint(), error);

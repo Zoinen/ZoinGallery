@@ -159,7 +159,7 @@ void ExternalCatalogModel::applyImageInfoResult(
     _backgroundMetadataRetries.remove(retryKey);
     const bool unusableMetadata = !info.imageSize.isValid();
     if (unusableMetadata) {
-        markVideoThumbnailFailed(authorityRows);
+        markThumbnailFailed(authorityRows);
         markViewerDecodeFailed(authorityRows);
     }
     if (_catalogFitWaitingMetadata.remove(sourceIdentity)
@@ -241,7 +241,7 @@ bool ExternalCatalogModel::applyImageInfoToRow(
         });
     if (entry.item) {
         entry.item->setInfo(entry.imageInfo);
-        entry.item->setFullSize(entry.videoThumbnailFailed ? QSize{} : entry.originalSize);
+        entry.item->setFullSize(entry.thumbnailFailed ? QSize{} : entry.originalSize);
     }
     // Repeated metadata with identical geometry must not invalidate the
     // committed thumbnail layout or send it through another rewrap pass.
@@ -351,7 +351,7 @@ void ExternalCatalogModel::handleImageReady(
         // A successful source read followed by a null pixel decode is a
         // content failure, regardless of whether its bytes came from a VFS.
         // Transport failures are reported separately by imageReadFailed.
-        markVideoThumbnailFailed(authorityRows);
+        markThumbnailFailed(authorityRows);
         markViewerDecodeFailed(authorityRows);
         return;
     }
@@ -458,7 +458,8 @@ ExternalCatalogModel::Entry *ExternalCatalogModel::validatedDecodedEntry(
     const bool matchingVersion =
         versionMatches(entry.contentVersion, entry.mtimeNs,
                        entry.size, request.info);
-    if (!entry.image || !authorityMatches || !matchingVersion) {
+    const bool eligible = request.viewerRequest ? entry.image : entry.supportsThumbnail();
+    if (!eligible || !authorityMatches || !matchingVersion) {
         MediaTimingTrace::event(
             QStringLiteral("qt.gallery.decode.rejected"),
             MediaTimingTrace::mergedFields(
@@ -593,14 +594,15 @@ void ExternalCatalogModel::publishThumbnailImage(
         entry.size, request.targetSize, thumbnailTransformKey(request), image);
 }
 
-void ExternalCatalogModel::markVideoThumbnailFailed(const QList<int> &rows) {
+void ExternalCatalogModel::markThumbnailFailed(const QList<int> &rows) {
     for (int row : rows) {
         if (!validRow(row)) continue;
         Entry &entry = loadedEntry(row);
         // A failed larger request or poster must not discard a usable preview.
-        if ((entry.thumbnailKind != QStringLiteral("video") && !isVectorSource(entry.imageInfo))
-            || entry.videoThumbnailFailed || !entry.thumbnailProviderId.isEmpty()) continue;
-        entry.videoThumbnailFailed = true;
+        if ((entry.thumbnailKind != QStringLiteral("video") && !entry.documentThumbnail()
+             && !isVectorSource(entry.imageInfo))
+            || entry.thumbnailFailed || !entry.thumbnailProviderId.isEmpty()) continue;
+        entry.thumbnailFailed = true;
         setEntryHighlightStyle(entry, entry.highlightStyle);
         if (entry.item) {
             entry.item->setIsImage(false);
@@ -646,7 +648,7 @@ void ExternalCatalogModel::handleImageReadFailed(
         }
         else {
             completeCatalogFitRequest(request);
-            markVideoThumbnailFailed(authorityRows);
+            markThumbnailFailed(authorityRows);
             markViewerDecodeFailed(authorityRows);
         }
         return;
@@ -654,7 +656,7 @@ void ExternalCatalogModel::handleImageReadFailed(
 
     releaseFailedThumbnailRequest(request);
     if (!request.sourceAccessFailed) {
-        markVideoThumbnailFailed(decodeAuthorityRows(request));
+        markThumbnailFailed(decodeAuthorityRows(request));
         markViewerDecodeFailed(decodeAuthorityRows(request));
     }
     // External/VFS reads can fail transiently while the media transport is
@@ -797,10 +799,10 @@ void ExternalCatalogModel::attachThumbnail(
     }
     // Pixel lifetime belongs to ThumbnailMemoryCache / ViewerImageCache,
     // never to a row facade. Another panel may still use its previous URL.
-    const bool restoredVideo = entry.videoThumbnailFailed;
-    entry.videoThumbnailFailed = false;
-    if (restoredVideo) {
-        item->setIsImage(entry.image);
+    const bool restoredThumbnail = entry.thumbnailFailed;
+    entry.thumbnailFailed = false;
+    if (restoredThumbnail) {
+        item->setIsImage(entry.thumbnailPresentation());
         item->setFullSize(entry.originalSize);
         setEntryHighlightStyle(entry, entry.highlightStyle);
     }
@@ -833,7 +835,7 @@ void ExternalCatalogModel::attachThumbnail(
     emit dataChanged(index(row), index(row),
                      {FileListModel::ImageIdUrlRole,
                       VisualSnapshotRole});
-    if (restoredVideo) {
+    if (restoredThumbnail) {
         emit dataChanged(index(row), index(row),
             {FileListModel::IsImageRole, FileListModel::ImageFullSizeRole});
     }
@@ -863,7 +865,8 @@ bool ExternalCatalogModel::adoptCachedThumbnail(int row) {
         return false;
     }
     const Entry &entry = loadedEntry(row);
-    if (isVectorSource(entry.imageInfo) || !entry.image || !entry.thumbnailRequestedSize.isValid()) {
+    if (isVectorSource(entry.imageInfo) || !entry.thumbnailPresentation()
+        || !entry.thumbnailRequestedSize.isValid()) {
         return false;
     }
     const ThumbnailMemoryCache::Handle cached = _thumbnailCache->lookup(
@@ -1403,7 +1406,7 @@ void ExternalCatalogModel::handleVectorSourceReady(const ImageDecodeRequest &req
         entry.imageInfo.imageSize = source->size;
         entry.imageInfo.vectorSource = source;
         entry.metadataSettled = true;
-        entry.videoThumbnailFailed = false;
+        entry.thumbnailFailed = false;
         auto *item = ensureItem(row);
         item->setInfo(entry.imageInfo);
         item->setFullSize(source->size);
@@ -1454,7 +1457,7 @@ void ExternalCatalogModel::reportVectorFailure(int row, const QUrl &source) {
     entry.vectorSource.clear();
     entry.imageInfo.vectorSource.clear();
     if (entry.item) entry.item->setVectorSource({});
-    markVideoThumbnailFailed({row});
+    markThumbnailFailed({row});
     markViewerDecodeFailed({row});
     emit viewerSourceAtChanged(row);
 }

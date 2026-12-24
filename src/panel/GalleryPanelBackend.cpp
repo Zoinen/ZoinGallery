@@ -68,9 +68,10 @@ bool GalleryPanelBackend::isImageAt(int index) const {
     const QVariantMap visual = catalog->data(
         catalog->index(index, 0), GalleryCatalogModel::VisualSnapshotRole)
         .toMap();
+    const QString kind = visual.value(QStringLiteral("thumbnailKind")).toString();
     return visual.value(QStringLiteral("isImage")).toBool()
-        && visual.value(QStringLiteral("thumbnailKind")).toString()
-               != QStringLiteral("video");
+        && kind != QStringLiteral("video") && kind != QStringLiteral("text")
+        && kind != QStringLiteral("office");
 }
 
 QVariantMap GalleryPanelBackend::highlightStyleAt(int index) const {

@@ -176,7 +176,9 @@ bool ImageFile::isVideoThumbnail() const {
 }
 
 bool ImageFile::isViewerImage() const {
-    return _isImage && !isVideoThumbnail() && !_vectorSourceFailed;
+    return _isImage && !isVideoThumbnail() && _info.thumbnailKind != QStringLiteral("text")
+        && _info.thumbnailKind != QStringLiteral("office")
+        && !_vectorSourceFailed;
 }
 
 bool ImageFile::isFolderView() const {

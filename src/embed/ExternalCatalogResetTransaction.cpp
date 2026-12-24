@@ -65,7 +65,7 @@ void ExternalCatalogResetTransaction::captureStableState() {
     m_model.invalidateNativeDwell();
 
     for (const Entry &entry : std::as_const(m_model._entries)) {
-        if (!entry.image || entry.sourceIdentity.isEmpty()) {
+        if (!entry.supportsThumbnail() || entry.sourceIdentity.isEmpty()) {
             continue;
         }
         m_oldSourceWorkKeys.insert(sourceWorkKey(entry.source, entry.size));
@@ -252,7 +252,7 @@ bool ExternalCatalogResetTransaction::adoptPreviousState(
          || old.size != entry.size || old.image != entry.image
          || old.thumbnailKind != entry.thumbnailKind);
     if (hadOldEntry && !sourceChanged) {
-        entry.videoThumbnailFailed = old.videoThumbnailFailed;
+        entry.thumbnailFailed = old.thumbnailFailed;
         entry.vectorSource = old.vectorSource;
         entry.imageInfo = old.imageInfo;
         entry.originalSize = old.originalSize;
@@ -328,7 +328,7 @@ void ExternalCatalogResetTransaction::updateMaterializedItem(
     entry.item->setIsSelected(entry.selected);
     entry.item->setImageProviderName(m_model._thumbnailProviderName);
     entry.item->setInfo(entry.imageInfo);
-    entry.item->setFullSize(entry.videoThumbnailFailed ? QSize{} : entry.originalSize);
+    entry.item->setFullSize(entry.thumbnailFailed ? QSize{} : entry.originalSize);
     entry.item->setDisplayFields(entry.displayFields);
 }
 
@@ -349,7 +349,7 @@ void ExternalCatalogResetTransaction::indexRow(
 
 void ExternalCatalogResetTransaction::resolveSourceRetention() {
     for (const Entry &entry : std::as_const(m_next)) {
-        if (entry.image && m_oldSourceWorkKeys.contains(
+        if (entry.supportsThumbnail() && m_oldSourceWorkKeys.contains(
                 sourceWorkKey(entry.source, entry.size))) {
             m_retainedSourceIdentities.insert(entry.sourceIdentity);
         }

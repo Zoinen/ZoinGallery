@@ -1,4 +1,5 @@
 #include "ImageReadRunner.h"
+#include "Decoders/TextThumbnail.h"
 #include "ThumbnailLoader.h"
 #include "VectorSource.h"
 
@@ -50,6 +51,31 @@ void ImageReadRunner::run() {
     }
     if (_cancellation->isCanceled()) {
         timingSpan.set(QStringLiteral("outcome"), QStringLiteral("cancelled"));
+        emit finished(this);
+        return;
+    }
+    const bool office = _request.info.thumbnailKind == QStringLiteral("office");
+    if (office || _request.info.thumbnailKind == QStringLiteral("text")) {
+        ZoinGallery::ImageSourceReadResult result;
+        if (!_provider)
+            result.errorString = QStringLiteral("no provider");
+        else if (office)
+            result = _provider->renderDocumentThumbnail(_request.info.source, _cancellation);
+        else
+            result = _provider->readRange(_request.info.source, 0, ZoinGallery::TextThumbnail::PrefixBytes,
+                                          _cancellation);
+        if (_cancellation->isCanceled()) {
+            timingSpan.set(QStringLiteral("outcome"), QStringLiteral("cancelled"));
+        } else if (result.succeeded()) {
+            ImageData data(_request);
+            data.data = result.data;
+            emit imageReadReady(data);
+        } else {
+            auto failed = _request;
+            failed.sourceAccessFailed = true;
+            emit imageReadFailed(failed);
+        }
+        timingSpan.set(office ? QStringLiteral("thumbnailBytes") : QStringLiteral("prefixBytes"), result.data.size());
         emit finished(this);
         return;
     }

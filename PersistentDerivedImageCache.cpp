@@ -1,6 +1,7 @@
 #include "PersistentDerivedImageCache.h"
 
 #include "Decoders/WebpCodec.h"
+#include "Decoders/TextThumbnail.h"
 #include "DisplayColorSpace.h"
 #include "StorageLocations.h"
 #include "ThumbnailLoader.h"
@@ -44,6 +45,14 @@ constexpr float CacheWebpQuality = 82.0F;
 constexpr auto DerivedDecoderSchema =
     "decoded-pixels-v1/webp-v1/display-colorspace-v1";
 constexpr auto MetadataSchema = "image-metadata-v3";
+constexpr auto IconMetadataSchema = "largest-icon-metadata-v1";
+constexpr auto IconDecoderSchema = "largest-icon-v1/webp-v1/display-colorspace-v1";
+
+bool isIconContainer(const ImageInfo &info) {
+    const QString name = info.formatHint();
+    return name.endsWith(QLatin1String(".ico"), Qt::CaseInsensitive)
+        || name.endsWith(QLatin1String(".cur"), Qt::CaseInsensitive);
+}
 
 enum class Artifact : quint8 {
     Invalid = 0,
@@ -215,7 +224,8 @@ DerivedKey keyForRequest(const ImageDecodeRequest &request) {
         .artifact = artifact,
         .targetTier = request.targetSize,
         .transformSchema = transformForRequest(request, artifact),
-        .decoderSchema = QString::fromLatin1(DerivedDecoderSchema),
+        .decoderSchema = QString::fromLatin1(artifact == Artifact::Thumbnail && isIconContainer(request.info)
+            ? IconDecoderSchema : DerivedDecoderSchema),
     };
 }
 
@@ -238,7 +248,8 @@ MetadataKey metadataKeyForInfo(const ImageInfo &info) {
             ? info.source.resourceId : QString{},
         .sourceSize = info.source.size,
         .schema = isVideoPreviewFormat(info.formatHint())
-            ? QStringLiteral("video-metadata-v2") : QString::fromLatin1(MetadataSchema),
+            ? QStringLiteral("video-metadata-v2")
+            : QString::fromLatin1(isIconContainer(info) ? IconMetadataSchema : MetadataSchema),
     };
 }
 
@@ -430,7 +441,8 @@ bool readImageHeader(QDataStream &stream, DerivedKey &key, QSize &storedPixelSiz
     }
     stream >> key >> storedPixelSize;
     return stream.status() == QDataStream::Ok && key.isValid() &&
-        key.decoderSchema == QString::fromLatin1(DerivedDecoderSchema) &&
+        (key.decoderSchema == QString::fromLatin1(DerivedDecoderSchema) ||
+         key.decoderSchema == QString::fromLatin1(IconDecoderSchema)) &&
         !storedPixelSize.isEmpty();
 }
 
@@ -536,7 +548,8 @@ bool parseMetadataEntry(const QByteArray &entry, MetadataKey &key,
     if (stream.status() != QDataStream::Ok ||
         magic != MetadataFileMagic || version != MetadataFileVersion ||
         !key.isValid() ||
-        (key.schema != QString::fromLatin1(MetadataSchema) && key.schema != QStringLiteral("video-metadata-v2")) ||
+        (key.schema != QString::fromLatin1(MetadataSchema) && key.schema != QString::fromLatin1(IconMetadataSchema)
+         && key.schema != QStringLiteral("video-metadata-v2")) ||
         !imageSize.isValid() || imageSize.width() <= 0 ||
         imageSize.height() <= 0 ||
         orientationValue < ExifOrientation::Horizontal ||
@@ -701,7 +714,13 @@ bool writePreparedEntry(const DerivedKey &key, const QSize &pixels,
 QByteArray encodePreparedImage(const DerivedKey &key, const QImage &image) {
     // Keep the final viewer Fit pixels (including quantization dither).
     const bool lossless = key.artifact == Artifact::ViewerFit;
-    const QByteArray encoded = WebpCodec::encode(image, CacheWebpQuality, lossless);
+    // Text has flat backgrounds and fine edges. Fast lossless WebP preserves
+    // the glyphs and releases decode workers sooner than the photo preset.
+    const bool document = key.transformSchema == QLatin1StringView(ZoinGallery::TextThumbnail::Transform)
+        || key.transformSchema == QLatin1StringView(ZoinGallery::TextThumbnail::OfficeTransform);
+    const QByteArray encoded = document
+        ? WebpCodec::encodeFastLossless(image)
+        : WebpCodec::encode(image, CacheWebpQuality, lossless);
     if (encoded.isEmpty()) {
         return {};
     }

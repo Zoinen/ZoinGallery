@@ -1,6 +1,7 @@
 #include "ExternalCatalogThumbnailPlanner.h"
 
 #include "ExternalCatalogModelPrivate.h"
+#include "Decoders/TextThumbnail.h"
 
 namespace ZoinGallery {
 
@@ -18,8 +19,7 @@ bool ExternalCatalogThumbnailPlanner::resolveRequest(
         return false;
     }
     row = m_model._sourceToRow.value(request.info.sourceIdentity(), -1);
-    if (!m_model.validRow(row) || !m_model.loadedEntry(row).image
-        || m_model.loadedEntry(row).videoThumbnailFailed) {
+    if (!m_model.validRow(row) || !m_model.loadedEntry(row).thumbnailPresentation()) {
         return false;
     }
     entry = &m_model.loadedEntry(row);
@@ -59,6 +59,14 @@ void ExternalCatalogThumbnailPlanner::configureRequest(
     request.checkCache = true;
     request.expandToCacheResolution = false;
     request.storeInPersistentCache = true;
+    if (entry.documentThumbnail()) {
+        request.info.thumbnailKind = entry.thumbnailKind;
+        request.targetSize = TextThumbnail::PageSize;
+        request.thumbnailTransformKey = QString::fromLatin1(
+            entry.thumbnailKind == QStringLiteral("office")
+                ? TextThumbnail::OfficeTransform : TextThumbnail::Transform);
+        return;
+    }
     request.thumbnailTransformKey = entry.thumbnailKind == QStringLiteral("video")
         ? QStringLiteral("video-contact-sheet-2x2-display-v6")
         : thumbnailTransformKey(request);
@@ -118,7 +126,8 @@ void ExternalCatalogThumbnailPlanner::admitRequest(
         return;
     }
     if (isVectorSource(entry->imageInfo) && entry->vectorSource) return;
-    serviceProbeBarrier(row, *entry, request);
+    if (!entry->documentThumbnail())
+        serviceProbeBarrier(row, *entry, request);
     configureRequest(request, *entry);
     clearSupersededTarget(*entry, item, request);
     entry->thumbnailRequestedSize = request.targetSize;

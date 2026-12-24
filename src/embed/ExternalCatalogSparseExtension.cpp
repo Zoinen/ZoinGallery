@@ -31,6 +31,7 @@ bool ExternalCatalogSparseExtension::sameBaseEntry(
         && current.localPath == incoming.localPath
         && current.directory == incoming.directory
         && current.image == incoming.image
+        && current.thumbnailKind == incoming.thumbnailKind
         && current.source.resourceId == incoming.source.resourceId
         && current.source.sourceKey == incoming.source.sourceKey
         && (incoming.contentVersion.isEmpty()

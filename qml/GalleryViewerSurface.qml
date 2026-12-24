@@ -28,11 +28,13 @@ PixelGridScope {
         id: background
         objectName: "galleryViewerBackground"
         anchors.fill: parent
-        color: root.Window.visibility === Window.FullScreen
+        readonly property bool docked: root.viewer.managedPresentation && root.viewer.previewEntryId !== ""
+        color: !docked && root.Window.visibility === Window.FullScreen
                ? "#000000" : root.viewer.backgroundColor
         opacity: root.viewer.surfaceProgress
         visible: !root.viewer.customContent && opacity > 0
         Behavior on color {
+            enabled: !background.docked
             ColorAnimation {
                 duration: root.viewer.animationDuration
                 easing.type: Easing.OutSine

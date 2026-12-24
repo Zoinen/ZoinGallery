@@ -22,6 +22,24 @@ Item {
     // path. When set, this property supplies that canonical path without
     // changing the breadcrumb text shown to the user.
     property string navigationPath: ""
+    // Count from the current directory so abbreviated roots and friendly
+    // device names never have to be interpreted as filesystem addresses.
+    function dropTargetAtLevel(levels) {
+        if (editMode || levels < 0 || levels > repeater.count)
+            return null
+        return levels === repeater.count ? rootFolder : repeater.itemAt(repeater.count - levels - 1)
+    }
+    function dropLevelsAt(point) {
+        if (editMode || !visible || !enabled || !contains(point))
+            return -1
+        if (rootFolder.visible && rootFolder.contains(rootFolder.mapFromItem(pathRoot, point)))
+            return repeater.count
+        if (!dynamicPart.contains(dynamicPart.mapFromItem(pathRoot, point)))
+            return -1
+        const local = collapsiblePart.mapFromItem(pathRoot, point)
+        const folder = collapsiblePart.childAt(local.x, local.y)
+        return folder && folder.splitIndex >= 0 ? repeater.count - folder.splitIndex - 1 : -1
+    }
     // A host may name the root without changing its canonical address or
     // the segment indices used by child breadcrumb navigation.
     property string rootBreadcrumbLabel: ""

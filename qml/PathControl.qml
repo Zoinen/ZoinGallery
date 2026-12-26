@@ -100,28 +100,23 @@ Item {
         return (textNetworkFixed.endsWith("/") ? textNetworkFixed.slice(0, -1) : textNetworkFixed).split("/")
     }
 
-    function updatePathField() {
-        const editablePath = navigationPath !== "" ? navigationPath : pathRoot.text
-        if (windowsPathSeparators) {
-            pathField.text = editablePath.replace(/\\/g, "\\")
-        }
-        else {
-            pathField.text = editablePath
-        }
-    }
+    // A friendly breadcrumb title and its canonical address can change
+    // independently. Only a new address should replace the user's draft.
+    readonly property string editablePath: navigationPath !== "" ? navigationPath : text
+    onTextChanged: resetPathScroll()
+    onEditablePathChanged: updatePathField()
 
-    onTextChanged: {
-        resetPathScroll()
-        if (editMode) {
-            updatePathField()
-        }
+    function updatePathField() {
+        if (!editMode)
+            return
+        pathField.text = editablePath
+        pathField.selectAll()
     }
 
     property bool editMode: false
     onEditModeChanged: {
         if (editMode) {
             updatePathField()
-            pathField.selectAll()
             pathField.forceActiveFocus()
         }
         else {

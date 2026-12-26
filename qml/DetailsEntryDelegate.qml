@@ -8,6 +8,8 @@ Item {
     required property GalleryEntryDelegateBase entry
     readonly property alias previewHost: detailsIconSlot
     readonly property real paintedHeight: height
+    readonly property var presentation: entry.panelRoot.fileFieldPresentationHelper
+    readonly property real nameEnd: presentation.nameX + presentation.nameWidth
 
     // MasonryLayout aligns the viewport and brick edges in C++. These local
     // calculations are independent of scrolling and host/panel placement.
@@ -50,8 +52,9 @@ Item {
             GalleryLayoutDebugZone { visible: content.entry.debugLayoutZones }
             font.family: content.entry.panelRoot.metrics.panelFontFamily
             objectName: "galleryBaseName-" + content.entry.viewIndex
+            visible: content.presentation.nameIndex >= 0 && width > 0
             x: content.snap(detailsIconSlot.x + detailsIconSlot.width
-                            + content.entry.panelRoot.detailsRowSpacing)
+                            + (detailsIconSlot.width > 0 ? content.entry.panelRoot.detailsRowSpacing : 0))
             y: content.snap((parent.height - height) / 2)
             height: content.entry.panelRoot.fileFieldPresentationHelper.detailsPixelExtent(
                         implicitHeight)
@@ -59,11 +62,11 @@ Item {
                 content.entry.panelRoot.fileFieldPresentationHelper.detailsPixelExtent(
                     (extensionText.visible
                      ? extensionText.x - content.entry.panelRoot.detailsRowInset
-                     : content.entry.panelRoot.fileFieldPresentationHelper.detailsColumnX(1))
+                     : content.nameEnd)
                     - baseNameText.x
                     - content.entry.panelRoot.detailsRowSpacing))
             text: content.entry.panelRoot.quickSearchFormatter.styledText(
-                      content.entry.panelRoot.separateFileExtensions
+                      content.entry.panelRoot.separateFileExtensions || content.presentation.hasExtensionColumn
                           ? content.entry.displayBaseName
                           : content.entry.displayBaseName
                             + (content.entry.displayExtension !== ""
@@ -89,10 +92,13 @@ Item {
             GalleryLayoutDebugZone { visible: content.entry.debugLayoutZones }
             font.family: content.entry.panelRoot.metrics.panelFontFamily
             objectName: "galleryExtension-" + content.entry.viewIndex
-            x: content.snap(content.entry.panelRoot.fileFieldPresentationHelper.detailsColumnX(1)
+            x: content.snap(content.nameEnd
                             - content.entry.panelRoot.detailsRowInset - width)
             y: content.snap((parent.height - height) / 2)
             visible: content.entry.panelRoot.separateFileExtensions
+                     && !content.presentation.hasExtensionColumn
+                     && content.presentation.nameIndex >= 0
+                     && x >= baseNameText.x + content.entry.panelRoot.detailsRowSpacing
                      && content.entry.displayExtension.length > 0
             width: extensionMetrics.columnWidth
             height: content.snap(implicitHeight)
@@ -113,7 +119,7 @@ Item {
 
         Repeater {
             id: detailsFieldColumnsRepeater
-            model: content.entry.panelRoot.fileFieldPresentationHelper.detailsFieldColumns()
+            model: content.presentation.fieldColumns
 
             delegate: GalleryMotionText {
                 motionActive: content.entry.motionActive
@@ -138,9 +144,17 @@ Item {
                 height: content.entry.panelRoot.fileFieldPresentationHelper.detailsPixelExtent(
                             implicitHeight)
                 y: content.snap((parent.height - height) / 2)
-                text: content.entry.panelRoot.fileFieldPresentationHelper.formatDetailsField(
-                          fieldId,
-                          content.entry.visualModel.displayFields[fieldId])
+                visible: width > 0
+                text: {
+                    if (fieldId === "extension")
+                        return content.entry.displayExtension
+                    const fields = content.entry.visualModel.displayFields
+                    if (fieldId === "modified")
+                        return fields.mtimeText || ""
+                    if (fieldId === "attributes")
+                        return fields.modeText || ""
+                    return content.presentation.formatDetailsField(fieldId, fields[fieldId])
+                }
                 color: content.entry.itemMetadataColor
                 horizontalAlignment:
                     column.alignment === "right"
@@ -157,10 +171,11 @@ Item {
             GalleryLayoutDebugZone { visible: content.entry.debugLayoutZones }
             font.family: content.entry.panelRoot.metrics.panelFontFamily
             objectName: "gallerySize-" + content.entry.viewIndex
-            x: content.snap(content.entry.panelRoot.fileFieldPresentationHelper.detailsColumnX(1)
+            visible: content.presentation.sizeIndex >= 0 && width > 0
+            x: content.snap(content.presentation.sizeX
                             + content.entry.panelRoot.detailsHeaderCellInset)
             width: Math.max(0, content.snap(
-                content.entry.panelRoot.fileFieldPresentationHelper.detailsColumnWidth(1)
+                content.presentation.sizeWidth
                 - content.entry.panelRoot.detailsHeaderCellInset * 2))
             y: content.snap((parent.height - height) / 2)
             height: content.snap(implicitHeight)

@@ -15,9 +15,12 @@ QtObject {
         })
     }
     // Evaluate once per schema/font/viewport change, not once per visible row.
-    readonly property var pixelWidths: {
+    readonly property var pixelWidths: widthsForColumns(columnSchema || [])
+
+    // The column editor can measure its draft without previewing changes on
+    // the live panel or reimplementing automatic sizing in the host.
+    function widthsForColumns(columns) {
         const fontDependency = columnMetrics.font
-        const columns = columnSchema || []
         const available = detailsContentWidth()
         const totalWeight = columns.reduce((sum, column) =>
             sum + Math.max(1, Number(column.width || 1)), 0)
@@ -59,7 +62,21 @@ QtObject {
         return widths
     }
 
-    function detailsFieldColumns() {
+    // Resolve the special cells once per layout. They may occur anywhere or
+    // be absent, even when the schema consists solely of metadata fields.
+    readonly property int nameIndex: columnIndex("name")
+    readonly property int sizeIndex: columnIndex("size")
+    readonly property bool hasExtensionColumn: columnIndex("extension") >= 0
+    readonly property real nameX: nameIndex < 0 ? 0 : detailsColumnX(nameIndex)
+    readonly property real nameWidth: nameIndex < 0 ? 0 : detailsColumnWidth(nameIndex)
+    readonly property real sizeX: sizeIndex < 0 ? 0 : detailsColumnX(sizeIndex)
+    readonly property real sizeWidth: sizeIndex < 0 ? 0 : detailsColumnWidth(sizeIndex)
+
+    function columnIndex(id) {
+        return (columnSchema || []).findIndex(column => (column.role || column.id) === id)
+    }
+
+    readonly property var fieldColumns: {
         const columns = columnSchema || []
         const fields = []
         for (let index = 0; index < columns.length; ++index) {
@@ -188,6 +205,8 @@ QtObject {
     }
 
     function detailsColumnX(index) {
+        if (index >= pixelWidths.length)
+            return detailsRowContentInset() + detailsContentWidth()
         let before = 0
         for (let candidate = 0; candidate < index; ++candidate)
             before += pixelWidths[candidate] || 0

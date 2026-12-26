@@ -165,15 +165,25 @@ BrickItem {
     readonly property bool nativePreviewValid: previewWidth > 0 && previewHeight > 0
     readonly property bool useMasonryPreview: masonryMode && nativePreviewValid
         && (isImage || visualModel.isVideo)
-    readonly property real compactPreviewExtent: compactPreview
-        ? Math.max(0, Math.round((height
+    readonly property real compactPreviewExtent: {
+        if (!compactPreview)
+            return 0
+        const extent = Math.max(0, Math.round((height
                 - 2 * panelRoot.metrics.detailsIconVerticalPadding
                 + panelRoot.detailsIconSlotSize - panelRoot.detailsIconSize)
-                * renderDpr) / renderDpr) : 0
+                * renderDpr) / renderDpr)
+        if (detailsMode && panelRoot.fileFieldPresentationHelper.nameWidth
+                < extent + panelRoot.detailsRowInset + panelRoot.detailsRowSpacing)
+            return 0
+        return extent
+    }
     readonly property real effectivePreviewX: {
         if (!compactPreview)
             return useMasonryPreview ? previewX : cellHorizontalInset
-        const originX = detailsMode ? 0 : iconSceneOrigin.x
+        if (detailsMode)
+            return panelRoot.fileFieldPresentationHelper.nameX
+                + Math.round(panelRoot.detailsRowInset * renderDpr) / renderDpr
+        const originX = iconSceneOrigin.x
         return Math.round((originX + panelRoot.detailsRowInset) * renderDpr) / renderDpr - originX
     }
     readonly property real effectivePreviewY: {
@@ -270,6 +280,7 @@ BrickItem {
         entry: entry
         shaderThumbnail: entry.masonryMode || entry.gridMode
         activePresentation: entry.viewIndex >= 0
+            && (!entry.detailsMode || entry.compactPreviewExtent > 0)
             && entry.visualGeometryReady && !entry.visualIdentityChanging
             && (!entry.folderPreviewRequested
             || entry.visualModel.folderPreviewState !== 2)

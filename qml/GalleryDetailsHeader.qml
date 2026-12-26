@@ -142,8 +142,7 @@ Rectangle {
                        ? header.textColor : header.mutedTextColor
                 font.pixelSize: header.textPixelSize
                 verticalAlignment: Text.AlignVCenter
-                horizontalAlignment: headerCell.index > 0
-                                     || headerCell.modelData.alignment === "right"
+                horizontalAlignment: headerCell.modelData.alignment === "right"
                                      ? Text.AlignRight : Text.AlignLeft
                 elide: Text.ElideRight
             }

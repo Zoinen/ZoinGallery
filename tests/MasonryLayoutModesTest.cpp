@@ -11000,8 +11000,8 @@ private slots:
         QCOMPARE(fileIcon->width(),
                  qMin(qMin(iconSlot0->width(), row0->height() - 6.0),
                       panel->property("detailsIconSize").toReal()));
-        QVERIFY(QString::fromLatin1(base0->metaObject()->className())
-                    .contains(QStringLiteral("QQuickText")));
+        // GalleryMotionText is a QML subclass with a generated class name.
+        QVERIFY(base0->inherits("QQuickText"));
         QCOMPARE(base0->height(), base0->implicitHeight());
         QCOMPARE(base0->property("font").value<QFont>().pixelSize(), 13);
         QCOMPARE(extension0->property("font").value<QFont>().pixelSize(),

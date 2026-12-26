@@ -66,6 +66,7 @@ private:
     bool m_metadataDeferred = false;
     bool m_incremental = false;
     QHash<QString, QList<int>> m_changedRoles;
+    ExternalCatalogModel::ImageInfoBatchState m_restoredMetadata;
     Result m_result;
     QElapsedTimer m_timer;
 

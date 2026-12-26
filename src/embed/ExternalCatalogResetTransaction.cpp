@@ -102,6 +102,8 @@ void ExternalCatalogResetTransaction::rebuildRows() {
         initializeRow(entry, map, row);
 
         Entry old = m_previous.take(entry.id);
+        const QSize previousSize = old.originalSize;
+        const bool wasSettled = old.metadataSettled;
         const bool sourceChanged = adoptPreviousState(entry, old);
         // A full reset invalidates every role together. Per-row change lists
         // are only consumed by incremental reconciliation.
@@ -128,6 +130,16 @@ void ExternalCatalogResetTransaction::rebuildRows() {
             }
         }
         updateMaterializedItem(entry, map, row, sourceChanged);
+        // A worker can populate the memory cache before its queued result
+        // reaches the model. Once restored here, that result sees identical
+        // dimensions and won't notify the layout. Publish retained rows as
+        // one batch after reconciliation, just like a normal cache lookup.
+        if (m_incremental && !old.id.isEmpty() && !sourceChanged
+            && (previousSize != entry.originalSize || wasSettled != entry.metadataSettled)) {
+            if (m_restoredMetadata.firstChangedRow < 0)
+                m_restoredMetadata.firstChangedRow = row;
+            m_restoredMetadata.lastChangedRow = row;
+        }
         indexRow(entry, row);
     }
 }
@@ -694,6 +706,7 @@ void ExternalCatalogResetTransaction::finishModelReset() {
     if (!m_incremental) {
         m_model.endResetModel();
     } else {
+        m_model.publishImageInfoBatch(m_restoredMetadata);
         for (auto it = m_changedRoles.cbegin(); it != m_changedRoles.cend(); ++it) {
             const int row = m_model.rowForEntryId(it.key());
             if (row >= 0)

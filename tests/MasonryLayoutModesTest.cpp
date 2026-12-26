@@ -13635,6 +13635,84 @@ private slots:
         runtime->shutdown();
     }
 
+    void incrementalCatalogPublishesRestoredThumbnailSizes() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QImage portrait(300, 500, QImage::Format_RGB32);
+        portrait.fill(QColor(192, 70, 32));
+        QVariantList catalog;
+        for (int row = 0; row < 3; ++row) {
+            const QString path = directory.filePath(QString("portrait-%1.png").arg(row));
+            QVERIFY(portrait.save(path));
+            catalog.append(catalogEntry(row, path));
+        }
+        catalog.append(catalogEntry(3));
+
+        QQuickView view;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *decoder = runtime->findChild<DecodeManager *>();
+        QVERIFY(decoder);
+        decoder->setImageCacheMode(CacheUsageMode::On);
+        auto *session = runtime->createExternalSession("restored-dimensions");
+        auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
+        QVERIFY(model);
+        model->suspendPreviewReads(true);
+        QVERIFY(session->applyExternalCatalog(catalog, 1));
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(view, session, "restoredSession"));
+        QVERIFY(panel);
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        panel->setProperty("animateLayoutChanges", false);
+        panel->setProperty("showCursor", false);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(layout->itemForIndex(0));
+
+        // A worker fills the metadata cache before its queued completion arrives.
+        // Another file's display change reconciles the same rows in that gap.
+        QList<ImageInfo> completions;
+        for (int row = 0; row < 3; ++row) {
+            auto *file = model->index(row, 0).data(FileListModel::ImageFileRole).value<ImageFile *>();
+            QVERIFY(file);
+            QVERIFY(model->imageOriginalSizeAt(row).isEmpty());
+            ImageInfo info = file->info();
+            info.imageSize = portrait.size();
+            info.orientation = ExifOrientation::Horizontal;
+            PersistentDerivedImageCache::storeMetadata(info);
+            completions.append(info);
+        }
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        QSignalSpy changes(model, &QAbstractItemModel::dataChanged);
+        auto other = catalog.last().toMap();
+        other.insert("sizeText", "updated");
+        catalog.last() = other;
+        QVERIFY(session->applyExternalCatalog(catalog, 2));
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(model->imageOriginalSizeAt(0), portrait.size());
+        decoder->imagesInfoReady(completions);
+        model->suspendPreviewReads(false);
+        QTRY_VERIFY_WITH_TIMEOUT(layout->itemForIndex(0)
+            && layout->itemForIndex(0)->property("thumbnailReady").toBool(), 2500);
+        int sizeUpdates = 0;
+        for (const auto &change : changes) {
+            const auto roles = change.at(2).value<QList<int>>();
+            if (!roles.contains(FileListModel::ImageFullSizeRole)) continue;
+            ++sizeUpdates;
+            QCOMPARE(change.at(0).toModelIndex().row(), 0);
+            QCOMPARE(change.at(1).toModelIndex().row(), 2);
+        }
+        QCOMPARE(sizeUpdates, 1);
+        for (int row = 0; row < 3; ++row) {
+            QTRY_VERIFY(layout->itemForIndex(row)
+                && layout->itemForIndex(row)->property("thumbnailReady").toBool());
+            const auto rect = layout->indexGeometry(row);
+            QVERIFY(rect.height() > rect.width());
+        }
+        runtime->shutdown();
+    }
+
     void thumbnailPublicationWaitsForMasonryGeometry_data() {
         QTest::addColumn<QString>("mode");
         QTest::addColumn<QByteArray>("delay");

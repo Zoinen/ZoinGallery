@@ -90,6 +90,13 @@ ImageSourceReadResult LocalImageSourceProvider::readRange(
     if (!file.open(QIODevice::ReadOnly)) {
         return {.errorString = file.errorString()};
     }
+    // A paged video must not append blocks from a replacement to buffered
+    // data from the previous revision.
+    if (m_expectedModification.isValid()
+        && (file.size() != source.size
+            || file.fileTime(QFileDevice::FileModificationTime) != m_expectedModification)) {
+        return {.errorString = QStringLiteral("local source changed")};
+    }
     if (!file.seek(offset)) {
         return {.errorString = file.errorString()};
     }

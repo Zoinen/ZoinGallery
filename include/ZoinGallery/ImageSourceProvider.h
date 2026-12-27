@@ -2,6 +2,7 @@
 #define ZOINGALLERY_IMAGESOURCEPROVIDER_H
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QSharedPointer>
 #include <QSize>
 #include <QString>
@@ -175,6 +176,10 @@ public:
 // future materialized path.
 class LocalImageSourceProvider final : public ImageSourceProvider {
 public:
+    LocalImageSourceProvider() = default;
+    explicit LocalImageSourceProvider(QDateTime expectedModification)
+        : m_expectedModification(expectedModification) {}
+
     ImageSourceReadResult readRange(
         const ImageSourceDescriptor &source, qint64 offset, qint64 length,
         const QSharedPointer<ImageSourceCancellation> &cancellation) override;
@@ -182,6 +187,9 @@ public:
     QSharedPointer<ImageSourceLease> materialize(
         const ImageSourceDescriptor &source,
         const QSharedPointer<ImageSourceCancellation> &cancellation) override;
+
+private:
+    QDateTime m_expectedModification;
 };
 
 } // namespace ZoinGallery

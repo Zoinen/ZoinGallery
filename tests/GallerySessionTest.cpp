@@ -32,6 +32,7 @@
 #include <QProcess>
 #include <QFileInfo>
 #include <QFile>
+#include <QSaveFile>
 #include <QImage>
 #include <QPainter>
 #include <QSvgRenderer>
@@ -1899,6 +1900,35 @@ private slots:
         QVERIFY(playback.audioTracks().size() <= 1);
         QVERIFY(playback.subtitleTracks().isEmpty());
         QVERIFY(playback.subtitleText().isEmpty());
+    }
+
+    void pausedLocalVideoAllowsReplacement() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("preview.mp4"));
+        QVERIFY(QFile::copy(QStringLiteral(ZOIN_TEST_VIDEO_PATH), path));
+        ZoinGallery::LocalImageSourceProvider original(QFileInfo(path).lastModified());
+        ZoinGallery::ImageSourceDescriptor local;
+        local.sourceKey = local.resourceId = path;
+        local.size = QFileInfo(path).size();
+        QVERIFY(original.readRange(local, 0, 16, {}).succeeded());
+        auto provider = QSharedPointer<PlaybackTestProvider>::create(path);
+        ZoinGallery::VideoPlaybackController playback(provider);
+        QTRY_VERIFY(playback.available());
+        const QVariantMap source{{"identity", "preview"}, {"sourceKind", "local"},
+            {"path", path}, {"displayName", "preview.mp4"},
+            {"sourceKey", "file"}, {"resourceId", "video"}, {"contentVersion", "v1"},
+            {"size", QFileInfo(path).size()}, {"storageClass", "local"},
+            {"accessProfile", "directLocal"}};
+        playback.openSource(source, "manual");
+        QTRY_COMPARE_WITH_TIMEOUT(playback.state(), QStringLiteral("ready"), 5000);
+        QVERIFY(!playback.playing());
+        QSaveFile edit(path);
+        QVERIFY2(edit.open(QIODevice::WriteOnly), qPrintable(edit.errorString()));
+        QCOMPARE(edit.write("replacement"), 11);
+        QVERIFY2(edit.commit(), qPrintable(edit.errorString()));
+        QCOMPARE(QFileInfo(path).size(), 11);
+        QVERIFY(!original.readRange(local, 0, 16, {}).succeeded());
     }
 
     void videoSwitchWhileProviderIsBlocked() {

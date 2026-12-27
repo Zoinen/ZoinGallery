@@ -207,6 +207,23 @@ public slots:
             }
         } else {
             traceSourceMode(QStringLiteral("local"));
+#ifdef Q_OS_WIN
+            // A persistent QFile prevents replacing the video even when
+            // paused. Buffer local ranges on the playback worker and close
+            // the file between reads. The host's resource ID can be opaque.
+            const QFileInfo info(sourcePath);
+            if (info.isFile() && info.size() > 0) {
+                ImageSourceDescriptor local;
+                local.resourceId = info.absoluteFilePath();
+                local.sourceKey = local.resourceId;
+                local.size = info.size();
+                m_rangeDevice = std::make_unique<ImageSourceRangeDevice>(
+                    QSharedPointer<LocalImageSourceProvider>::create(info.lastModified()),
+                    local, m_cancellation);
+                m_sourceDevice = m_rangeDevice.get();
+                m_sourceUrl = QUrl::fromLocalFile(local.resourceId);
+            }
+#endif
         }
 
         if (m_cancellation && m_cancellation->isCanceled()) {

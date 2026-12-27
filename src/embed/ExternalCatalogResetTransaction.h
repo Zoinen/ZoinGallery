@@ -24,9 +24,15 @@ public:
 
     ExternalCatalogResetTransaction(ExternalCatalogModel &model,
                                     const QVariantList &values,
-                                    bool metadataDeferred, bool incremental = false);
+                                    bool metadataDeferred, bool incremental = false,
+                                    const QHash<QString, int> &retainedRows = {});
 
     Result run();
+
+    // Row replacement shares the source lifetime rules of a catalog change,
+    // without resetting the viewport, cursor or decode queues.
+    void captureSources();
+    void finishSourceReplacement();
 
 private:
     using Entry = ExternalCatalogModel::Entry;
@@ -41,7 +47,8 @@ private:
                                 int row, bool sourceChanged);
     void indexRow(const Entry &entry, int row);
 
-    void resolveSourceRetention();
+    void resolveSourceRetention(const QList<Entry> &next);
+    void pruneSourceWork();
     void retireRemovedEntries();
     void commitCatalogAndIndexes();
     void reconcileRows();
@@ -65,6 +72,7 @@ private:
     const QVariantList &m_values;
     bool m_metadataDeferred = false;
     bool m_incremental = false;
+    QHash<QString, int> m_retainedRows;
     QHash<QString, QList<int>> m_changedRoles;
     ExternalCatalogModel::ImageInfoBatchState m_restoredMetadata;
     Result m_result;

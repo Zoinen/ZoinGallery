@@ -105,6 +105,8 @@ QtObject {
             const panel = reconciler.panel
             panel.traceBenchmarkStage("session.catalog.changed", {})
             panel.pathViewportCatalogReady = panel.controller.catalogReady
+            if (panel.session && panel.session.catalogUpdatedInPlace)
+                return
             panel.clearPendingKeyboardSelection()
             panel.cancelCursorChromeTransition()
             reconciler.ensureSessionPreviews()

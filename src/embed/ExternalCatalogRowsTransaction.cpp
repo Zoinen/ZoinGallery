@@ -1,6 +1,9 @@
 #include "ExternalCatalogRowsTransaction.h"
 
 #include "ExternalCatalogModelPrivate.h"
+#include "ExternalCatalogResetTransaction.h"
+
+#include <optional>
 
 namespace ZoinGallery {
 
@@ -184,8 +187,6 @@ bool ExternalCatalogRowsTransaction::collectChangedRoles(
 }
 
 void ExternalCatalogRowsTransaction::applyRows() {
-    m_firstChanged = m_model.logicalRowCount();
-    m_lastChanged = -1;
     // Row replacement changes facade-backed roles even when their current
     // values are empty. Keep their notifications and decode replanning, but
     // do not invalidate geometry, names, or caption metrics without a change.
@@ -196,19 +197,35 @@ void ExternalCatalogRowsTransaction::applyRows() {
                       FileListModel::SelectionGroupColorRole,
                       FileListModel::FolderViewRole};
     bool allRolesChanged = false;
+    std::optional<ExternalCatalogResetTransaction> sources;
     for (PendingRow &update : m_pending) {
-        allRolesChanged |= collectChangedRoles(
-            m_model.entryAt(update.row), update.entry, changedRoles);
+        const auto *old = m_model.entryAt(update.row);
+        if (!sources && old && old->supportsThumbnail()) {
+            sources.emplace(m_model, m_values, m_metadataDeferred);
+            sources->captureSources();
+        }
+        allRolesChanged |= collectChangedRoles(old, update.entry, changedRoles);
         ExternalCatalogModel::Entry *target = prepareTarget(update);
         *target = std::move(update.entry);
         addIndexes(*target, update.row);
-        m_firstChanged = qMin(m_firstChanged, update.row);
-        m_lastChanged = qMax(m_lastChanged, update.row);
+        if (target->supportsThumbnail()) {
+            const int offset = m_model._sparseRowToOffset.value(update.row, update.row);
+            m_model._catalogMetadataCursor = qMin(m_model._catalogMetadataCursor, offset);
+            m_model._catalogProbeCursor = qMin(m_model._catalogProbeCursor, offset);
+        }
     }
-    if (m_lastChanged >= m_firstChanged) {
-        emit m_model.dataChanged(
-            m_model.index(m_firstChanged), m_model.index(m_lastChanged),
-            allRolesChanged ? QList<int>{} : changedRoles);
+    if (sources)
+        sources->finishSourceReplacement();
+    // Commit the entire batch before notifying. Unchanged rows between
+    // disjoint edits must not rebind their facades or replan their decodes.
+    if (allRolesChanged)
+        changedRoles.clear();
+    for (qsizetype i = 0; i < m_pending.size();) {
+        const int first = m_pending.at(i++).row;
+        int last = first;
+        while (i < m_pending.size() && m_pending.at(i).row == last + 1)
+            last = m_pending.at(i++).row;
+        emit m_model.dataChanged(m_model.index(first), m_model.index(last), changedRoles);
     }
 }
 

@@ -75,8 +75,9 @@ public:
                       bool metadataDeferred = false,
                       bool checkEquivalentCatalog = true,
                       int totalCount = -1);
-    bool reconcileSparseCatalog(const QVariantList &values, bool metadataDeferred,
-                                int totalCount, const QVariantMap &delta);
+    bool reconcileCatalog(const QVariantList &values, bool metadataDeferred,
+                          int totalCount, const QVariantMap &delta,
+                          bool *updatedInPlace = nullptr);
     bool promoteSparseCatalog();
     bool applyCatalogRows(const QVariantList &entries,
                           bool metadataDeferred = false);

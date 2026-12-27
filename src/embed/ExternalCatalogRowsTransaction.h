@@ -34,8 +34,6 @@ private:
     const QVariantList &m_values;
     bool m_metadataDeferred = false;
     QList<PendingRow> m_pending;
-    int m_firstChanged = -1;
-    int m_lastChanged = -1;
 };
 
 class ExternalCatalogAppendTransaction final {

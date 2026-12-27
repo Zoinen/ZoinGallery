@@ -696,6 +696,10 @@ void GalleryPanelController::connectBackendCursorSignals() {
         _backend, &GalleryPanelBackend::catalogRevisionChanged,
         this, [this] {
             emit catalogRevisionChanged();
+            // Same identities and positions. Row and selection signals
+            // already describe the edit, including any selection changes.
+            if (session() && session()->catalogUpdatedInPlace())
+                return;
             invalidateQuickSearch();
             if (_pendingCursorIndex >= 0) {
                 const int remapped =

@@ -21,7 +21,8 @@ GallerySessionPanelBackend::GallerySessionPanelBackend(
     connect(session, &GallerySession::catalogRevisionChanged,
             this, [this] {
                 emit catalogRevisionChanged();
-                emit catalogChanged();
+                if (!_session || !_session->catalogUpdatedInPlace())
+                    emit catalogChanged();
             });
     connect(session, &GallerySession::selectionRevisionChanged,
             this, &GalleryPanelBackend::selectionRevisionChanged);

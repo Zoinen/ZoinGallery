@@ -38,6 +38,7 @@ class GallerySession final : public QObject {
     Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
     Q_PROPERTY(QString cursorEntryId READ cursorEntryId NOTIFY currentIndexChanged)
     Q_PROPERTY(qulonglong catalogRevision READ catalogRevision NOTIFY catalogRevisionChanged)
+    Q_PROPERTY(bool catalogUpdatedInPlace READ catalogUpdatedInPlace NOTIFY catalogRevisionChanged)
     Q_PROPERTY(bool catalogReady READ catalogReady NOTIFY catalogReadyChanged)
     Q_PROPERTY(qulonglong selectionRevision READ selectionRevision NOTIFY selectionRevisionChanged)
     Q_PROPERTY(qreal panelScrollOffset READ panelScrollOffset WRITE setPanelScrollOffset
@@ -101,6 +102,7 @@ public:
     void setCurrentIndex(int index);
     QString cursorEntryId() const;
     qulonglong catalogRevision() const;
+    bool catalogUpdatedInPlace() const;
     bool catalogReady() const;
     qulonglong selectionRevision() const;
     qreal panelScrollOffset() const;

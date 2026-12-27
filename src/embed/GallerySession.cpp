@@ -47,6 +47,7 @@ public:
     QString currentPath;
     QString stableCursorEntryId;
     qulonglong catalogRevision = 0;
+    bool catalogUpdatedInPlace = false;
     qulonglong metadataRevision = 0;
     bool metadataDeferred = false;
     bool metadataCompleted = false;
@@ -279,6 +280,10 @@ QString GallerySession::cursorEntryId() const {
 
 qulonglong GallerySession::catalogRevision() const {
     return d->catalogRevision;
+}
+
+bool GallerySession::catalogUpdatedInPlace() const {
+    return d->catalogUpdatedInPlace;
 }
 
 bool GallerySession::catalogReady() const {
@@ -579,21 +584,22 @@ bool GallerySession::applyExternalCatalog(
             {QStringLiteral("hasDelta"), !delta.isEmpty()},
         });
     }
-    const bool canReconcile = !context.pathChanged
-        && (wantsSparseCatalog || d->external->sparseCatalog())
+    const bool canReconcile = !sourceIdentityChanged && !context.pathChanged
+        && revision > d->catalogRevision
         && !delta.isEmpty()
         && delta.value(QStringLiteral("baseCatalogRevision")).toULongLong() == d->catalogRevision;
+    bool updatedInPlace = false;
     bool applied = canReconcile
-        ? d->external->reconcileSparseCatalog(entries, context.metadataDeferred,
-              context.catalogRowsDeferred ? context.totalCount : entries.size(), delta)
+        ? d->external->reconcileCatalog(entries, context.metadataDeferred,
+              context.catalogRowsDeferred ? context.totalCount : entries.size(), delta, &updatedInPlace)
         : d->external->applyCatalog(entries, context.metadataDeferred, !context.pathChanged && d->catalogRevision > 0, context.totalCount);
-    if (applied && canReconcile && !wantsSparseCatalog) {
-        applied = d->external->promoteSparseCatalog()
-            && d->external->applyCatalog(entries, context.metadataDeferred, true);
+    if (applied && canReconcile && densePromotion) {
+        applied = d->external->promoteSparseCatalog();
     }
     if (!applied) {
         return false;
     }
+    d->catalogUpdatedInPlace = updatedInPlace && !densePromotion;
     commitExternalCatalogState(context, revision, options);
     reconcileExternalCatalogCursor(context);
     finishExternalCatalogApply(context);
@@ -1338,6 +1344,7 @@ void GallerySession::resetExternalSource() {
     d->currentIndex = -1;
     d->stableCursorEntryId.clear();
     d->catalogRevision = 0;
+    d->catalogUpdatedInPlace = false;
     d->metadataRevision = 0;
     d->metadataDeferred = false;
     d->metadataCompleted = false;

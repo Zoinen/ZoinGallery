@@ -6,9 +6,10 @@ namespace ZoinGallery {
 
 ExternalCatalogResetTransaction::ExternalCatalogResetTransaction(
     ExternalCatalogModel &model, const QVariantList &values,
-    bool metadataDeferred, bool incremental)
+    bool metadataDeferred, bool incremental, const QHash<QString, int> &retainedRows)
     : m_model(model), m_values(values),
-      m_metadataDeferred(metadataDeferred), m_incremental(incremental) {
+      m_metadataDeferred(metadataDeferred), m_incremental(incremental),
+      m_retainedRows(retainedRows) {
     m_result.traceEnabled = qEnvironmentVariableIsSet(
         "F4_NAV_BENCHMARK_TRACE");
 }
@@ -29,7 +30,7 @@ ExternalCatalogResetTransaction::run() {
         m_result.rowsCompletedNs = m_timer.nsecsElapsed();
     }
 
-    resolveSourceRetention();
+    resolveSourceRetention(m_next);
     retireRemovedEntries();
     if (m_result.traceEnabled) {
         m_result.leftoversCompletedNs = m_timer.nsecsElapsed();
@@ -38,11 +39,7 @@ ExternalCatalogResetTransaction::run() {
     if (m_incremental)
         reconcileRows();
     commitCatalogAndIndexes();
-    pruneVersionedPipelineState();
-    buildRetentionKeys();
-    pruneViewerRequestState();
-    pruneFitAndRetryState();
-    pruneDecodeRetryState();
+    pruneSourceWork();
     resetPipelinePlanners();
     normalizeCursorAndDeferredNative();
     finishModelReset();
@@ -64,6 +61,13 @@ void ExternalCatalogResetTransaction::captureStableState() {
     }
     m_model.invalidateNativeDwell();
 
+    captureSources();
+    m_catalogProbeWasRequested = m_model._catalogProbeRequested;
+    m_catalogMetadataWasRequested = m_model._catalogMetadataRequested;
+    m_catalogFitWasStarted = m_model._catalogFitStarted;
+}
+
+void ExternalCatalogResetTransaction::captureSources() {
     for (const Entry &entry : std::as_const(m_model._entries)) {
         if (!entry.supportsThumbnail() || entry.sourceIdentity.isEmpty()) {
             continue;
@@ -71,9 +75,22 @@ void ExternalCatalogResetTransaction::captureStableState() {
         m_oldSourceWorkKeys.insert(sourceWorkKey(entry.source, entry.size));
         m_oldSourceIdentities.insert(entry.sourceIdentity);
     }
-    m_catalogProbeWasRequested = m_model._catalogProbeRequested;
-    m_catalogMetadataWasRequested = m_model._catalogMetadataRequested;
-    m_catalogFitWasStarted = m_model._catalogFitStarted;
+}
+
+void ExternalCatalogResetTransaction::finishSourceReplacement() {
+    resolveSourceRetention(m_model._entries);
+    for (const auto &identity : std::as_const(m_invalidatedSourceIdentities))
+        m_model._viewerImageCache.remove(identity);
+    if (!m_invalidatedSourceIdentities.isEmpty())
+        pruneSourceWork();
+}
+
+void ExternalCatalogResetTransaction::pruneSourceWork() {
+    pruneVersionedPipelineState();
+    buildRetentionKeys();
+    pruneViewerRequestState();
+    pruneFitAndRetryState();
+    pruneDecodeRetryState();
 }
 
 void ExternalCatalogResetTransaction::prepareNextCatalog() {
@@ -99,6 +116,18 @@ void ExternalCatalogResetTransaction::rebuildRows() {
     for (int row = 0; row < m_values.size(); ++row) {
         const QVariantMap map = m_values.at(row).toMap();
         Entry &entry = m_next[row];
+        if (!m_retainedRows.isEmpty()) {
+            const QString id = map.value(QStringLiteral("entryId")).toString();
+            if (m_retainedRows.value(id, -1) == row) {
+                // A proven survivor already owns the resolved icon, decoder
+                // state and facade. Only its position can have changed.
+                entry = m_previous.take(id);
+                entry.sourceIndex = row;
+                m_seenIds.insert(id);
+                indexRow(entry, row);
+                continue;
+            }
+        }
         initializeRow(entry, map, row);
 
         Entry old = m_previous.take(entry.id);
@@ -246,7 +275,12 @@ bool ExternalCatalogResetTransaction::adoptPreviousState(
         entry.size = old.size;
         entry.mtimeNs = old.mtimeNs;
         entry.localPath = old.localPath;
-        entry.displayFields = old.displayFields;
+        // A new listing may already supply updated labels while the rest
+        // of the metadata is pending. Only fill gaps from the retained row.
+        for (auto it = old.displayFields.cbegin(); it != old.displayFields.cend(); ++it) {
+            if (!entry.displayFields.contains(it.key()))
+                entry.displayFields.insert(it.key(), it.value());
+        }
     }
 
     const bool restoredPresentation = hadOldEntry && !old.source.isValid()
@@ -359,8 +393,8 @@ void ExternalCatalogResetTransaction::indexRow(
     }
 }
 
-void ExternalCatalogResetTransaction::resolveSourceRetention() {
-    for (const Entry &entry : std::as_const(m_next)) {
+void ExternalCatalogResetTransaction::resolveSourceRetention(const QList<Entry> &next) {
+    for (const Entry &entry : next) {
         if (entry.supportsThumbnail() && m_oldSourceWorkKeys.contains(
                 sourceWorkKey(entry.source, entry.size))) {
             m_retainedSourceIdentities.insert(entry.sourceIdentity);
@@ -470,6 +504,8 @@ void ExternalCatalogResetTransaction::reconcileRows() {
             reindexCurrentRows();
             m_model.endMoveRows();
         }
+        if (m_retainedRows.contains(next.id))
+            continue;
         Entry replacement = next;
         if (!replacement.item)
             replacement.item = m_model._entries[row].item;
@@ -735,6 +771,8 @@ void ExternalCatalogResetTransaction::resumeRequestedPipelines() {
 }
 
 void ExternalCatalogResetTransaction::restoreViewer() {
+    if (m_retainedRows.contains(m_activeViewerEntryId))
+        return;
     const int refreshedRow = m_model.rowForEntryId(m_activeViewerEntryId);
     const bool stillAvailable = m_activeViewerWasImage
         && m_model.validRow(refreshedRow)

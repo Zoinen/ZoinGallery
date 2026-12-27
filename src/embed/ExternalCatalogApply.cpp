@@ -1,4 +1,5 @@
 #include <QScopeGuard>
+#include <ZoinGallery/CatalogDelta.h>
 #include "ExternalCatalogModelPrivate.h"
 #include "ExternalCatalogResetTransaction.h"
 #include "ExternalCatalogRowsTransaction.h"
@@ -33,102 +34,95 @@ bool ExternalCatalogModel::tryExtendSparseCatalog(
     return extension.run();
 }
 
-// Retain only materialized rows. The range map is produced by the authoritative
-// directory owner; Qt never needs a full identity array for a sparse catalog.
-bool ExternalCatalogModel::reconcileSparseCatalog(
+// The producer identifies unchanged rows. Validate the entire mapping and
+// every materialized identity before making changes visible to observers.
+bool ExternalCatalogModel::reconcileCatalog(
     const QVariantList &values, bool metadataDeferred, int totalCount,
-    const QVariantMap &delta) {
+    const QVariantMap &delta, bool *updatedInPlace) {
+    if (updatedInPlace)
+        *updatedInPlace = false;
     const auto failureScope = qScopeGuard([this] { pruneViewerDecodeFailures(); });
-    if (_directoryPreviews) _directoryPreviews->invalidateSources(values, false);
-    prepareDirectoryPreviewStates(values);
     const int oldCount = logicalRowCount();
-    if (_shutdown || totalCount < 0
-        || delta.value(QStringLiteral("ranges")).metaType().id() != QMetaType::QVariantList
-        || delta.value(QStringLiteral("oldTotalCount")).toInt() != oldCount)
+    CatalogDelta mapping;
+    if (_shutdown || !mapping.read(delta, oldCount, totalCount))
         return false;
-    struct Range { int oldRow; int row; int count; };
-    QList<Range> ranges;
-    QList<QPair<int,int>> oldIntervals;
-    int previousEnd = 0;
-    for (const QVariant &value : delta.value(QStringLiteral("ranges")).toList()) {
-        const auto map = value.toMap();
-        bool a=false, b=false, c=false;
-        const int oldRow = map.value(QStringLiteral("oldIndex")).toInt(&a);
-        const int row = map.value(QStringLiteral("index")).toInt(&b);
-        const int count = map.value(QStringLiteral("count")).toInt(&c);
-        if (!a || !b || !c || oldRow < 0 || row < previousEnd || count <= 0
-            || oldRow > oldCount || count > oldCount-oldRow
-            || row > totalCount || count > totalCount-row)
-            return false;
-        ranges.append({oldRow, row, count});
-        oldIntervals.append({oldRow, oldRow+count});
-        previousEnd = row+count;
+
+    const bool dense = !sparseCatalog() && totalCount == values.size();
+    bool inPlace = totalCount == oldCount;
+    QHash<int, QString> retainedIds;
+    QHash<QString, int> retainedRows;
+    for (const Entry &entry : std::as_const(_entries)) {
+        const int mapped = mapping.newRow(entry.sourceIndex);
+        if (mapped < 0)
+            continue;
+        retainedIds.insert(mapped, entry.id);
+        retainedRows.insert(entry.id, mapped);
+        inPlace &= mapped == entry.sourceIndex;
     }
-    std::sort(oldIntervals.begin(), oldIntervals.end());
-    for (int i=1; i<oldIntervals.size(); ++i)
-        if (oldIntervals[i].first < oldIntervals[i-1].second) return false;
-    const auto mapRow = [&ranges](int row) {
-        for (const auto &range : ranges)
-            if (row >= range.oldRow && row-range.oldRow < range.count)
-                return range.row + row-range.oldRow;
-        return -1;
-    };
-    // Prevalidate the complete incoming page before emitting any Qt signal.
+    QVariantList missingValues;
     QSet<int> incomingRows;
     QSet<QString> incomingIds;
     for (const QVariant &value : values) {
         const auto map = value.toMap();
-        bool ok=false;
+        bool ok = false;
         const int row = map.value(QStringLiteral("index")).toInt(&ok);
-        Entry parsed;
         const QString id = map.value(QStringLiteral("entryId")).toString();
-        if (!ok || row<0 || row>=totalCount || id.isEmpty()
+        if (!ok || row < 0 || row >= totalCount || id.isEmpty()
+            || (dense && row != incomingRows.size())
             || incomingRows.contains(row) || incomingIds.contains(id)
-            || !parseCatalogEntry(map, row, metadataDeferred, &parsed)) return false;
+            || retainedRows.value(id, row) != row)
+            return false;
         incomingRows.insert(row);
         incomingIds.insert(id);
-    }
-    QHash<int, QString> retainedIds;
-    QHash<QString, int> retainedRows;
-    for (const Entry &entry : std::as_const(_entries)) {
-        const int mapped = mapRow(entry.sourceIndex);
-        if (mapped >= 0) { retainedIds.insert(mapped, entry.id); retainedRows.insert(entry.id, mapped); }
-    }
-    QVariantList missingValues;
-    for (const QVariant &value : values) {
-        const auto map = value.toMap();
-        const int row = map.value(QStringLiteral("index")).toInt();
-        const QString id = map.value(QStringLiteral("entryId")).toString();
-        if (retainedRows.contains(id) && retainedRows.value(id) != row) return false;
         if (retainedIds.contains(row)) {
-            if (retainedIds.value(row) != map.value(QStringLiteral("entryId")).toString()) return false;
-        } else missingValues.append(value);
+            if (retainedIds.value(row) != id)
+                return false;
+            // Directory read authority can change independently of the
+            // directory listing. Rebind only the renewed preview.
+            const auto *old = entryAt(rowForEntryId(id));
+            if (old && !old->directory && !map.contains(QStringLiteral("directorySource")))
+                continue;
+            const auto source = map.value(QStringLiteral("directorySource")).toMap();
+            if (old && old->directorySource == DirectorySourceDescriptor{
+                    source.value(QStringLiteral("resourceId")).toString(),
+                    source.value(QStringLiteral("sourceKey")).toString(),
+                    source.value(QStringLiteral("version")).toString()})
+                continue;
+            retainedRows.remove(id);
+        }
+        Entry parsed;
+        if (!parseCatalogEntry(map, row, metadataDeferred, &parsed))
+            return false;
+        missingValues.append(value);
+        const auto *old = entryAt(row);
+        // The active viewer also needs its source and viewport restored.
+        inPlace &= old && old->id == id && id != _viewerEntryId;
+    }
+    // A changed row outside the supplied sparse page must be evicted, not
+    // left accessible under its previous identity.
+    if (inPlace && retainedRows.size() + missingValues.size() == _entries.size()) {
+        const bool applied = missingValues.isEmpty() || applyCatalogRows(missingValues, metadataDeferred);
+        if (updatedInPlace)
+            *updatedInPlace = applied;
+        return applied;
+    }
+
+    if (_directoryPreviews) _directoryPreviews->invalidateSources(missingValues, false);
+    prepareDirectoryPreviewStates(missingValues);
+    if (dense) {
+        ExternalCatalogResetTransaction transaction(
+            *this, values, metadataDeferred, true, retainedRows);
+        transaction.run();
+        return true;
     }
     const QString cursorId = entryIdAt(_cursorRow);
     QList<Entry> next;
     QList<Entry> removed;
-    QHash<QString, DirectorySourceDescriptor> directorySources;
-    for (const auto &value : values) {
-        const auto map = value.toMap();
-        const auto descriptor = map.value(QStringLiteral("directorySource")).toMap();
-        directorySources.insert(map.value(QStringLiteral("entryId")).toString(),
-            {descriptor.value(QStringLiteral("resourceId")).toString(),
-             descriptor.value(QStringLiteral("sourceKey")).toString(),
-             descriptor.value(QStringLiteral("version")).toString()});
-    }
     for (const Entry &entry : std::as_const(_entries)) {
-        const int row = mapRow(entry.sourceIndex);
+        const int row = retainedRows.value(entry.id, -1);
         if (row >= 0) {
             Entry retained = entry;
             retained.sourceIndex = row;
-            if (directorySources.contains(entry.id)) {
-                retained.directorySource = directorySources.value(entry.id);
-                retained.directoryPreviewState = retained.directorySource.isValid()
-                    ? _incomingDirectoryStates.value(retained.directorySource.sourceKey, DirectoryPreviewState::Unknown)
-                    : DirectoryPreviewState::Unknown;
-                if (retained.item) retained.item->setIsFolderView(
-                    retained.directoryPreviewState == DirectoryPreviewState::HasImages);
-            }
             next.append(std::move(retained));
         }
         else removed.append(entry);
@@ -149,7 +143,7 @@ bool ExternalCatalogModel::reconcileSparseCatalog(
     const QModelIndexList oldPersistent = persistentIndexList();
     QModelIndexList newPersistent;
     for (const QModelIndex &index : oldPersistent) {
-        const int row = mapRow(index.row());
+        const int row = mapping.newRow(index.row());
         newPersistent.append(row < 0 ? QModelIndex() : this->index(row, 0));
     }
     _entries = std::move(next);

@@ -2945,7 +2945,7 @@ private slots:
         QCOMPARE(model->entryIdAt(42), QStringLiteral("b"));
         QVariantMap bad{{"oldTotalCount",100001},{"ranges",QVariantList{
             QVariantMap{{"oldIndex",0},{"index",0},{"count",100002}}}}};
-        QVERIFY(!model->reconcileSparseCatalog({}, false, 100001, bad));
+        QVERIFY(!model->reconcileCatalog({}, false, 100001, bad));
         QCOMPARE(reset.size(), 0);
         QCOMPARE(model->data(model->index(41,0), role), before);
         QVariantMap remove{{"baseCatalogRevision",2},{"oldTotalCount",100001},{"ranges",QVariantList{
@@ -2998,6 +2998,67 @@ private slots:
         QCOMPARE(model->data(model->index(2), FileListModel::ImageFileRole), survivor);
     }
 
+    void refreshKeepsUnchangedThumbnail_data() {
+        QTest::addColumn<bool>("sparse");
+        QTest::newRow("dense") << false;
+        QTest::newRow("sparse") << true;
+    }
+
+    void refreshKeepsUnchangedThumbnail() {
+        QFETCH(bool, sparse);
+        QTemporaryDir directory;
+        QQmlEngine engine;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+        auto *session = runtime->createExternalSession("refresh-thumbnail");
+        auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
+        QVERIFY(model);
+        const auto photo = [&](int row, int revision, QSize size) {
+            const auto name = QString("photo-%1.png").arg(row);
+            const auto path = directory.filePath(name);
+            QImage source(size, QImage::Format_RGB32);
+            source.fill(revision == 1 ? Qt::blue : Qt::red);
+            if (!source.save(path)) return QVariantMap{};
+            auto value = entry(name, row, name, true, false, revision * 1000000);
+            value["localPath"] = path;
+            value["size"] = QFileInfo(path).size();
+            return value;
+        };
+        const int count = sparse ? 30000 : 2;
+        QVariantMap catalog{{"currentPath", directory.path()}, {"totalCount", count},
+                            {"catalogRowsDeferred", sparse}};
+        const auto keep = photo(0, 1, {180, 120});
+        QVERIFY(session->applyExternalCatalog({keep, photo(1, 1, {120, 180})}, 1, catalog));
+        model->requestImageMetadata({0, 1}, true);
+        QTRY_COMPARE(model->imageOriginalSizeAt(0), QSize(180, 120));
+        QTRY_COMPARE(model->imageOriginalSizeAt(1), QSize(120, 180));
+        const auto itemAt = [model](int row) {
+            return model->data(model->index(row), FileListModel::ImageFileRole).value<ImageFile *>();
+        };
+        auto *first = itemAt(0);
+        QVERIFY(first && itemAt(1));
+        model->decodeImages({{.info = first->info(), .targetSize = QSize(90, 60)},
+                             {.info = itemAt(1)->info(), .targetSize = QSize(60, 90)}});
+        QTRY_VERIFY(!first->imageIdUrl().isEmpty() && !itemAt(1)->imageIdUrl().isEmpty());
+        const auto url = first->imageIdUrl();
+        const auto previous = itemAt(1)->imageIdUrl();
+        QSignalSpy change(first, &ImageFile::imageIdUrlChanged);
+        QSignalSpy layout(model, &QAbstractItemModel::layoutChanged);
+        catalog["catalogDelta"] = QVariantMap{{"baseCatalogRevision", 1}, {"oldTotalCount", count},
+            {"ranges", QVariantList{QVariantMap{{"oldIndex", 0}, {"index", 0}, {"count", 1}}}}};
+        QVERIFY(session->applyExternalCatalog({keep, photo(1, 2, {100, 100})}, 2, catalog));
+        QVERIFY(session->catalogUpdatedInPlace());
+        QCOMPARE(layout.size(), 0);
+        model->requestImageMetadata({0, 1}, true);
+        QTRY_COMPARE(model->imageOriginalSizeAt(1), QSize(100, 100));
+        model->decodeImages({{.info = itemAt(1)->info(), .targetSize = QSize(50, 50)}});
+        QTRY_VERIFY(!itemAt(1)->imageIdUrl().isEmpty() && itemAt(1)->imageIdUrl() != previous);
+        QCOMPARE(itemAt(0), first);
+        QCOMPARE(first->imageIdUrl(), url);
+        QCOMPARE(change.size(), 0);
+    }
+
     void sameFolderCatalogReconcilesRowsWithoutReset() {
         QQmlEngine engine;
         auto *runtime = ZoinGallery::GalleryRuntime::install(&engine);
@@ -3021,6 +3082,27 @@ private slots:
         QVERIFY(session->applyExternalCatalog({entry("b", 0, "b.txt"), entry("a", 1, "a.txt")}, 3));
         QCOMPARE(removed.size(), 1);
         QCOMPARE(reset.size(), 0);
+    }
+
+    void deferredRefreshKeepsMissingLabelsAndReplacesSuppliedOnes() {
+        QQmlEngine engine;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine);
+        auto *session = runtime->createExternalSession(QStringLiteral("refresh-labels"));
+        QVERIFY(session);
+        const QVariantMap options{{"metadataDeferred", true}, {"currentPath", "/dir"}};
+        QVariantMap row{{"entryId", "a"}, {"name", "a.txt"}, {"index", 0},
+            {"displayFields", QVariantMap{{"mtimeText", "12:00"}, {"sizeText", "15"}}}};
+        QVERIFY(session->applyExternalCatalog({row}, 1, options));
+        auto *model = session->model();
+        const int role = model->roleNames().key("visualSnapshot", -1);
+        QVERIFY(role >= 0);
+        QSignalSpy changed(model, &QAbstractItemModel::dataChanged);
+        row.insert("displayFields", QVariantMap{{"mtimeText", "12:01"}});
+        QVERIFY(session->applyExternalCatalog({row}, 2, options));
+        const auto fields = model->data(model->index(0, 0), role).toMap().value("displayFields").toMap();
+        QCOMPARE(fields.value("mtimeText").toString(), QStringLiteral("12:01"));
+        QCOMPARE(fields.value("sizeText").toString(), QStringLiteral("15"));
+        QVERIFY(!changed.isEmpty());
     }
 
     void incrementalCatalogRetainsFacadesCreatedByLaterRowObservers() {

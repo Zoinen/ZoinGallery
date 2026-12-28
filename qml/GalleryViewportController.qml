@@ -617,10 +617,11 @@ QtObject {
                 + (horizontal ? galleryLayout.width : galleryLayout.height)
         const cursorVisible = geometry.width > 0 && geometry.height > 0
                 && leading < viewportTrailing && trailing > viewportLeading
-        // Component construction can finish before the first authoritative
-        // cursor placement. Do not turn contentY=0 into a saved viewport for
-        // an off-screen cursor: reconciliation must still reveal that cursor.
-        if (!controller.panelViewportStateAvailable && !cursorVisible)
+        // A rewrap during Loader construction can precede cursor placement.
+        // An off-screen cursor is intentional only if this viewport was
+        // saved for that same cursor. Otherwise leave the restore queued.
+        if (!cursorVisible && (!controller.panelViewportStateAvailable
+                || controller.panelViewportCursorEntryId !== controller.cursorEntryId))
             return false
         // contentYChanged is emitted before densityChanged at the end of a
         // native fixed-layout commit. Cancel the restore queued by that first

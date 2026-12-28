@@ -740,7 +740,13 @@ void MasonryLayout::scheduleNearbyPreparation()
     if (_nearbyPreparationScheduled || !keepsNearbyDelegates()
         || !isVisible() || !_model) return;
     _nearbyPreparationScheduled = true;
-    QTimer::singleShot(preparingViewportMotion() && _viewportMotionState->page ? 0 : 8, this, [this] {
+    // A whole column enters as a unit. During a wheel gesture, use
+    // short slices inside the existing metadata window to avoid having to
+    // bind all its entries on the same display frame.
+    const bool scrollingColumns = _scrollAnimationRunning && _presentationMode == Columns;
+    const int delayMs = preparingViewportMotion() && _viewportMotionState->page
+        ? 0 : (scrollingColumns ? 1 : 8);
+    QTimer::singleShot(delayMs, this, [this] {
         _nearbyPreparationScheduled = false;
         prepareNearbyDelegates();
     });
@@ -769,6 +775,8 @@ void MasonryLayout::prepareNearbyDelegates()
     QElapsedTimer budget;
     budget.start();
     const qint64 budgetNs = motion ? 3000000 : 2000000;
+    const bool scrollingColumns = _scrollAnimationRunning && _presentationMode == Columns;
+    const int limit = motion ? 12 : (scrollingColumns ? 4 : 2);
     int prepared = 0;
     bool pending = false;
     int obsolete = 0;
@@ -783,7 +791,7 @@ void MasonryLayout::prepareNearbyDelegates()
                 || (_delegateMaterializationPending && brick && !brick->image))
                 continue;
         }
-        if (prepared >= (motion ? 12 : 2) || budget.nsecsElapsed() >= budgetNs) {
+        if (prepared >= limit || budget.nsecsElapsed() >= budgetNs) {
             pending = true;
             break;
         }

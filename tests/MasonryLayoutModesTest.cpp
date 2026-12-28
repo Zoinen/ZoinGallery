@@ -5219,14 +5219,22 @@ private slots:
         }
     }
 
+    void masonryScrollingInsideMaterializedWindowDoesNotRecommitRows_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *name : {"masonry", "details", "columns", "grid", "icons"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
     void masonryScrollingInsideMaterializedWindowDoesNotRecommitRows() {
+        QFETCH(QString, mode);
         QQuickView view;
         ZoinGallery::RuntimeOptions options;
         options.persistentCache = false;
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
         auto *session = runtime->createExternalSession("masonry-scroll-window");
-        QVERIFY(session->applyExternalCatalog(plainCatalog(400), 1));
-        auto *panel = createPanel(view, session, "masonryScrollWindowSession", "masonry");
+        QVERIFY(session->applyExternalCatalog(plainCatalog(400), 1,
+                                              {{"metadataDeferred", true}}));
+        auto *panel = createPanel(view, session, "masonryScrollWindowSession", mode);
         QVERIFY(panel);
         auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
         QVERIFY(layout);
@@ -5237,8 +5245,24 @@ private slots:
         layout->setContentY(.02);
         QCOMPARE(layout->visibleIndexes(), visible);
         QCOMPARE(layout->delegateCommitRevision(), revision);
-        layout->setContentY(layout->indexGeometry(80).top());
-        QVERIFY(layout->delegateCommitRevision() > revision);
+        // A data change with the same viewport must still update its delegate.
+        const QVariantMap metadata{{"entryId", "layout-entry-0"}, {"index", 0},
+                                   {"size", qint64(4096)}, {"sizeText", "4 KB"}};
+        QVERIFY(session->applyExternalMetadata({metadata}, 1, 0, false));
+        layout->setContentY(.03);
+        const auto firstSize = [panel] {
+            for (auto *item : panel->findChildren<GalleryDelegateItem *>()) {
+                if (item->viewIndex() == 0)
+                    return item->visualRow().value("displayFields").toMap()
+                        .value("sizeText").toString();
+            }
+            return QString();
+        };
+        QCOMPARE(firstSize(), QStringLiteral("4 KB"));
+        const quint64 updated = layout->delegateCommitRevision();
+        const auto next = layout->indexGeometry(180);
+        layout->setContentY(mode == "columns" ? next.left() : next.top());
+        QVERIFY(layout->delegateCommitRevision() > updated);
         QVERIFY(layout->visibleIndexes() != visible);
         runtime->shutdown();
     }

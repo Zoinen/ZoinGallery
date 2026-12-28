@@ -605,7 +605,14 @@ private slots:
                                  1000);
     }
 
+    void positionsInitialAndRecreatedAuthoritativeCursorInstantly_data() {
+        QTest::addColumn<bool>("rememberViewport");
+        QTest::newRow("anonymous") << false;
+        QTest::newRow("remembered-path") << true;
+    }
+
     void positionsInitialAndRecreatedAuthoritativeCursorInstantly() {
+        QFETCH(bool, rememberViewport);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
 
@@ -624,7 +631,10 @@ private slots:
         auto *session = runtime->createExternalSession(
             QStringLiteral("qml-panel-instant-restore"));
         QVERIFY(session);
-        QVERIFY(session->applyExternalCatalog(catalog, 1));
+        QVariantMap metadata;
+        if (rememberViewport)
+            metadata.insert(QStringLiteral("currentPath"), directory.path());
+        QVERIFY(session->applyExternalCatalog(catalog, 1, metadata));
         QVERIFY(session->applyExternalState(
             QStringLiteral("folder-55"), 55, {}, 1));
         view.engine()->rootContext()->setContextProperty(
@@ -746,6 +756,27 @@ private slots:
                  QStringLiteral("folder-0"));
 
         delete recreatedAnimationSpy;
+        delete recreatedPanel;
+        // The cursor can move in another presentation while this panel is
+        // detached. A rewrap during construction must not adopt the old top
+        // offset as the saved viewport for the new, off-screen cursor.
+        QVERIFY(session->applyExternalState(
+            QStringLiteral("folder-50"), 50, {}, 3));
+        QCOMPARE(session->panelViewportStateAvailable(), rememberViewport);
+        QCOMPARE(session->panelViewportCursorEntryId(),
+                 QStringLiteral("folder-0"));
+        auto [movedPanel, movedAnimationSpy] = createTrackedPanel();
+        QVERIFY(movedPanel);
+        QVERIFY(movedAnimationSpy);
+        movedPanel->setWidth(360);
+        auto *movedLayout = movedPanel->findChild<QObject *>(
+            QStringLiteral("galleryViewportItem"));
+        QVERIFY(movedLayout);
+        QTRY_VERIFY_WITH_TIMEOUT(indexIsVisible(movedLayout, 50), 1000);
+        QCOMPARE(session->panelViewportCursorEntryId(),
+                 QStringLiteral("folder-50"));
+        QVERIFY(!animationEverRan(*movedAnimationSpy));
+        delete movedAnimationSpy;
         runtime->shutdown();
     }
 

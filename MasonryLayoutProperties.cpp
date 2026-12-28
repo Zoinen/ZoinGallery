@@ -1217,13 +1217,13 @@ void MasonryLayout::setContentYInternal(qreal newContentY) {
         return;
     }
 //    qDebug() << "contentY" << _contentY << "->" << newContentY;
-    const bool scrollingMasonry = _presentationMode == Masonry && !_containedPreview
+    const bool scrolling = !_containedPreview
         && !_deferDelegateWindowCommit && !_delegateRefreshPending
         && !_visualSnapshotRefresh && !_presentationModeCommitInProgress
         && !_layoutUpdateDepth && _delegateLayoutRevision == _layoutRevision;
-    const auto previousDelegates = scrollingMasonry
+    const auto previousDelegates = scrolling
         ? delegateIndexesForCurrentViewport() : QList<int>{};
-    const auto previousVisible = scrollingMasonry ? _visibleIndexSet : QSet<int>{};
+    const auto previousVisible = scrolling ? _visibleIndexSet : QSet<int>{};
     const auto previousGeneration = _delegateCatalogGeneration;
     const auto previousLayoutRevision = _layoutRevision;
     _contentY = newContentY;
@@ -1233,14 +1233,18 @@ void MasonryLayout::setContentYInternal(qreal newContentY) {
         // Scrolling translates one shared surface. While its materialized rows
         // are unchanged, their metadata and geometry need no repeated commit.
         // Keep decode/metadata demand current even inside the same row window.
-        if (scrollingMasonry) updateViewportIndexSets();
-        const bool sameWindow = scrollingMasonry
+        // When the delegate range changes, updateProperties() publishes
+        // demand itself. Avoid issuing duplicate directory-preview requests.
+        const bool sameDelegates = scrolling
+            && previousDelegates == delegateIndexesForCurrentViewport();
+        const bool preparingPage = scrolling
+            && preparingViewportMotion() && _viewportMotionState->page;
+        if (sameDelegates || preparingPage) updateViewportIndexSets();
+        const bool sameWindow = sameDelegates
             && previousGeneration == _delegateCatalogGeneration
             && previousLayoutRevision == _layoutRevision
-            && previousVisible == _visibleIndexSet
-            && previousDelegates == delegateIndexesForCurrentViewport();
-        const bool prepared = !sameWindow && scrollingMasonry
-            && preparingViewportMotion() && _viewportMotionState->page
+            && previousVisible == _visibleIndexSet;
+        const bool prepared = !sameWindow && preparingPage
             && previousGeneration == _delegateCatalogGeneration
             && previousLayoutRevision == _layoutRevision
             && commitPreparedMotionViewport(previousVisible);

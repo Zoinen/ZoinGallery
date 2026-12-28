@@ -136,13 +136,14 @@ QImage PersistentImageCache::retrieveImage(ImageDecodeRequest &request, bool val
     const QSize diskTarget = panelThumbnail
         ? ZoinGallery::boundedPanelThumbnailSize(request.targetSize) : request.targetSize;
     if (PersistentDerivedImageCache::appliesTo(request)) {
-        // DecodeManager disables version validation for cache-only lookups,
-        // where the capped preview is the only available source of pixels.
-        if (!validateRequestVersion) {
+        // A viewer can also start from a cached panel preview. Accept the
+        // older aspect-preserving transform for that initial frame only.
+        // Both lookups still match the exact source identity and revision.
+        if (!validateRequestVersion || request.viewerThumbnailRequest) {
             auto cacheRequest = request;
             cacheRequest.targetSize = diskTarget;
             QImage cached = PersistentDerivedImageCache::retrieveImage(cacheRequest);
-            if (cached.isNull() && panelThumbnail &&
+            if (cached.isNull() && (panelThumbnail || request.viewerThumbnailRequest) &&
                 cacheRequest.thumbnailTransformKey == QLatin1StringView(ZoinGallery::PanelThumbnailTransformKey)) {
                 cacheRequest.thumbnailTransformKey = QStringLiteral("thumbnail-aspect-v1");
                 cached = PersistentDerivedImageCache::retrieveImage(cacheRequest);

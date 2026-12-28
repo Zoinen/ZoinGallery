@@ -7,6 +7,7 @@
 #include "ViewerImageCache.h"
 #include "Decoders/HeicDecoder.h"
 #include "Decoders/RawBitmapPreview.h"
+#include "Decoders/RawDecoder.h"
 #include "Decoders/TextThumbnail.h"
 #include "FileListModel.h"
 #include "GalleryViewModel.h"
@@ -15,6 +16,7 @@
 #include "PersistentDerivedImageCache.h"
 #include "StorageLocations.h"
 #include "QmlAsyncImageProvider.h"
+#include "src/embed/DecodeSizePolicy.h"
 #if defined(ZOIN_ENABLE_VIDEO_THUMBNAILS)
 #include "src/embed/ImageSourceRangeDevice.h"
 #include "Runners/VideoThumbnailRunner.h"
@@ -28,6 +30,7 @@
 #include <QAbstractItemModelTester>
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QProcess>
 #include <QFileInfo>
@@ -156,6 +159,39 @@ protected:
 private:
     QColor _color;
 };
+
+static void writeBayerDng(const QString &path) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    // Little-endian DNG with one uncompressed 16-bit RGGB strip,
+    // a 90-degree orientation and no embedded preview.
+    QDataStream out(&file);
+    out.setByteOrder(QDataStream::LittleEndian);
+    constexpr quint32 width = 128, height = 96;
+    constexpr quint16 entries = 13;
+    out << quint16(0x4949) << quint16(42) << quint32(8) << entries;
+    const auto tag = [&](quint16 id, quint16 type, quint32 count, quint32 value) {
+        out << id << type << count << value;
+    };
+    tag(256, 4, 1, width);
+    tag(257, 4, 1, height);
+    tag(258, 3, 1, 16);
+    tag(259, 3, 1, 1);
+    tag(262, 3, 1, 32803);
+    tag(273, 4, 1, 8 + 2 + entries * 12 + 4);
+    tag(274, 3, 1, 6);
+    tag(277, 3, 1, 1);
+    tag(278, 4, 1, height);
+    tag(279, 4, 1, width * height * 2);
+    tag(33421, 3, 2, 0x00020002);
+    tag(33422, 1, 4, 0x02010100);
+    tag(50706, 1, 4, 0x00000401);
+    out << quint32(0);
+    for (quint32 i = 0; i < width * height; ++i)
+        out << quint16((i + 1) * 5);
+    QCOMPARE(out.status(), QDataStream::Ok);
+    file.close();
+}
 
 QVariantMap entry(const QString &id, int index, const QString &name,
                   bool image = false, bool selected = false,
@@ -3522,7 +3558,14 @@ private slots:
         manager.prepareToClose();
     }
 
+    void viewerRestoresPanelThumbnailFromDiskWithoutOpeningTheSource_data() {
+        QTest::addColumn<QString>("transform");
+        QTest::newRow("legacy") << QStringLiteral("thumbnail-aspect-v1");
+        QTest::newRow("current") << QString::fromLatin1(ZoinGallery::PanelThumbnailTransformKey);
+    }
+
     void viewerRestoresPanelThumbnailFromDiskWithoutOpeningTheSource() {
+        QFETCH(QString, transform);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const QString key = QUuid::createUuid().toString();
@@ -3550,7 +3593,7 @@ private slots:
         };
         PersistentDerivedImageCache::storeMetadata(cached.info);
         cached.targetSize = QSize(80, 60);
-        cached.thumbnailTransformKey = "thumbnail-aspect-v1";
+        cached.thumbnailTransformKey = transform;
         QImage thumbnail(cached.targetSize, QImage::Format_RGB32);
         thumbnail.fill(Qt::red);
         const auto bytes = PersistentImageCache::createImageForCache(cached, thumbnail);
@@ -7178,6 +7221,61 @@ private slots:
         QVERIFY(!ThumbnailLoader::decode(data, decoded).isNull());
     }
 
+    void rawViewerDevelopsBayerDngWithoutPreview() {
+        QTemporaryDir directory;
+        const QString path = directory.filePath(QStringLiteral("sensor.dng"));
+        writeBayerDng(path);
+
+        ImageInfo info{.path = path};
+        QVERIFY(ThumbnailLoader::readMetadata(info));
+        QCOMPARE(info.imageSize, QSize(64, 48));
+        QCOMPARE(info.orientation, Rotate90CW);
+        RawDecoder decoder;
+        ImageData thumbnail(ImageDecodeRequest{.info = info, .panelThumbnailRequest = true});
+        QVERIFY(!decoder.readPreviewAndMime(thumbnail));
+        ImageData background(ImageDecodeRequest{.info = info, .viewerRequest = true, .backgroundViewerRequest = true});
+        QVERIFY(!decoder.readPreviewAndMime(background));
+        ImageData viewer(ImageDecodeRequest{.info = info, .targetSize = QSize(48, 64),
+            .viewerRequest = true, .checkCache = true, .expandToCacheResolution = false});
+        QVERIFY(ThumbnailLoader::readImage(viewer));
+        DecodedImageInfo decoded;
+        const QImage image = ThumbnailLoader::decode(viewer, decoded);
+        QCOMPARE(image.size(), QSize(48, 64));
+        QVERIFY(image.pixelColor(0, 0) != image.pixelColor(47, 0));
+    }
+
+    void rawViewerSurvivesMissingPanelThumbnail() {
+        QTemporaryDir directory;
+        const QString path = directory.filePath(QStringLiteral("sensor.dng"));
+        writeBayerDng(path);
+        QQmlEngine engine;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+        auto *session = runtime->createExternalSession("raw-no-thumbnail");
+        auto row = entry("raw", 0, "sensor.dng", true);
+        row["localPath"] = path;
+        row["size"] = QFileInfo(path).size();
+        QVERIFY(session->applyExternalCatalog({row}, 1));
+        auto *decoder = runtime->findChild<DecodeManager *>();
+        auto *item = session->model()->index(0, 0).data(FileListModel::ImageFileRole).value<ImageFile *>();
+        QVERIFY(decoder && item);
+        ImageDecodeRequest request{.info = item->info(), .targetSize = QSize(48, 64),
+            .requestNamespace = session->sessionId(), .panelThumbnailRequest = true};
+        decoder->imageReady(request, {}, {});
+        QVERIFY(!session->viewerDecodeFailedAt(0));
+        decoder->imageReadFailed(request);
+        QVERIFY(!session->viewerDecodeFailedAt(0));
+        request.viewerRequest = true;
+        request.backgroundViewerRequest = true;
+        decoder->imageReady(request, {}, {});
+        QVERIFY(!session->viewerDecodeFailedAt(0));
+        session->setViewerOpen(true);
+        session->requestViewer(800, 600);
+        QTRY_COMPARE_WITH_TIMEOUT(session->viewerRequestStateAt(0), QString("ready"), 3000);
+        runtime->shutdown();
+    }
+
     void heicEmbeddedThumbnailDoesNotRequireJpegPlugin() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -9586,7 +9684,15 @@ private slots:
             Item {
                 width: 320; height: 240
                 property alias slot: slot
-                GalleryPanel { id: panel; visible: false; session: fallbackTestSession; iconProvider: fallbackTestIcons }
+                // Details derives the preview slot from the Name column.
+                // A zero-width panel deliberately suppresses that slot.
+                GalleryPanel {
+                    id: panel
+                    anchors.fill: parent
+                    visible: false
+                    session: fallbackTestSession
+                    iconProvider: fallbackTestIcons
+                }
                 GalleryEntryDelegateBase {
                     id: slot; panelRoot: panel; viewIndex: 0; sourceIndex: 0
                     width: 160; height: 120; presentationMode: fallbackTestMode
@@ -9609,6 +9715,8 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         QTest::qWait(30);
         icons.requests = 0;
+        if (mode == 2)
+            QVERIFY(slot->property("compactPreviewExtent").toReal() > 0);
         QVariantMap row{{"valid", true}, {"entryId", "photo"}, {"text", "photo.png"},
             {"iconKey", "file-image"}, {"isImage", true}, {"imageDimensionsKnown", true},
             {"imageIdUrl", QUrl::fromLocalFile(photoPath).toString()}};

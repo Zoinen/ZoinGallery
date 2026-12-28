@@ -348,11 +348,15 @@ void ExternalCatalogModel::handleImageReady(
         if (!request.viewerRequest) {
             releaseFailedThumbnailRequest(request);
         }
-        // A successful source read followed by a null pixel decode is a
-        // content failure, regardless of whether its bytes came from a VFS.
-        // Transport failures are reported separately by imageReadFailed.
         markThumbnailFailed(authorityRows);
-        markViewerDecodeFailed(authorityRows);
+        // A panel tile or speculative Fit decode can intentionally skip
+        // the expensive path used by the viewer (e.g. a preview-less RAW).
+        if (request.viewerRequest && !request.backgroundViewerRequest && !request.panelThumbnailRequest) {
+            markViewerDecodeFailed(authorityRows);
+        } else if (request.viewerRequest && authorityRows.contains(rowForEntryId(_viewerEntryId))) {
+            // A foreground request may have coalesced with this Fit owner.
+            scheduleViewerDecode();
+        }
         return;
     }
     const QList<int> decodedRows = validatedDecodedRows(
@@ -649,7 +653,11 @@ void ExternalCatalogModel::handleImageReadFailed(
         else {
             completeCatalogFitRequest(request);
             markThumbnailFailed(authorityRows);
-            markViewerDecodeFailed(authorityRows);
+            if (!request.backgroundViewerRequest && !request.panelThumbnailRequest) {
+                markViewerDecodeFailed(authorityRows);
+            } else if (authorityRows.contains(rowForEntryId(_viewerEntryId))) {
+                scheduleViewerDecode();
+            }
         }
         return;
     }
@@ -657,7 +665,6 @@ void ExternalCatalogModel::handleImageReadFailed(
     releaseFailedThumbnailRequest(request);
     if (!request.sourceAccessFailed) {
         markThumbnailFailed(decodeAuthorityRows(request));
-        markViewerDecodeFailed(decodeAuthorityRows(request));
     }
     // External/VFS reads can fail transiently while the media transport is
     // reconnecting. A normal thumbnail must get the same bounded retry as a

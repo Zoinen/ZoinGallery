@@ -182,7 +182,43 @@ QStringList RawDecoder::supportedFormats() {
     return RawExtensions;
 }
 
-#include <QElapsedTimer>
+namespace {
+// A DNG can contain just the sensor strip. Match the dimensions of the
+// preview we can actually produce so the viewer doesn't keep requesting
+// an upgrade to a nonexistent full-resolution JPEG.
+QSize bayerPreviewSize(const LibRaw &raw) {
+    const auto &s = raw.imgdata.sizes;
+    const auto &sensor = raw.imgdata.idata;
+    constexpr quint64 maxPixels = 16 * 1024 * 1024;
+    if (sensor.colors != 3 || sensor.filters < 1000 || sensor.is_foveon
+        || !s.width || !s.height || s.width > s.raw_width || s.height > s.raw_height
+        || s.raw_width > 8192 || s.raw_height > 8192
+        || quint64(s.raw_width) * s.raw_height > maxPixels)
+        return {};
+    return QSize((s.width + 1) / 2, (s.height + 1) / 2);
+}
+
+libraw_processed_image_t *developViewerPreview(LibRaw &raw, const ImageDecodeRequest &request) {
+    // Developing sensor data is restricted to the foreground reader.
+    // Folder scans, panel tiles and speculative Fit requests stay cheap.
+    if (!request.viewerRequest || request.panelThumbnailRequest || request.backgroundViewerRequest
+        || request.viewerThumbnailRequest
+        || bayerPreviewSize(raw).isEmpty())
+        return nullptr;
+
+    raw.imgdata.rawparams.max_raw_memory_mb = 128;
+    auto &params = raw.imgdata.params;
+    params.half_size = 1;
+    params.output_bps = 8;
+    params.use_camera_wb = 1;
+    params.use_fuji_rotate = 0;
+    params.user_flip = 0; // ThumbnailLoader applies EXIF orientation once.
+    if (raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
+        return nullptr;
+    return raw.dcraw_make_mem_image();
+}
+} // namespace
+
 bool RawDecoder::readMetadata(ImageInfo &result) {
     if (!isFormatSupported(result.formatHint())) {
         return false;
@@ -206,6 +242,8 @@ bool RawDecoder::readMetadata(ImageInfo &result) {
 
     const libraw_thumbnail_t &thumbnailInfo = rawProcessor->imgdata.thumbnail;
     result.imageSize = QSize(thumbnailInfo.twidth, thumbnailInfo.theight);
+    if (result.imageSize.isEmpty())
+        result.imageSize = bayerPreviewSize(*rawProcessor);
 
     result.orientation = readOrientationFromExif(*rawProcessor);
     result.exif = readExifToMap(*rawProcessor);
@@ -243,35 +281,25 @@ bool RawDecoder::readPreviewAndMime(ImageData &result) {
     int thumbnailIndex = -1;
     for (int i = 0; i < rawProcessor->imgdata.thumbs_list.thumbcount; i++) {
         auto item = rawProcessor->imgdata.thumbs_list.thumblist[i];
-        if (item.twidth >= preferredSizeRotated.width() && item.theight >= preferredSizeRotated.height()) {
+        if (item.twidth && item.theight
+            && item.twidth >= preferredSizeRotated.width() && item.theight >= preferredSizeRotated.height()) {
             thumbnailIndex = i;
             break;
         }
     }
 
-    if (thumbnailIndex != -1) {
-        // Unpack the thumbnail (or preview)
-        if (rawProcessor->unpack_thumb_ex(thumbnailIndex) != LIBRAW_SUCCESS) {
-            qCritical() << "Failed to unpack thumbnail #" << thumbnailIndex << "from buffer";
-            return false;
-        }
-    }
-    else {
-        // Unpack the thumbnail (or preview)
-        if (rawProcessor->unpack_thumb() != LIBRAW_SUCCESS) {
-            qCritical() << "Failed to unpack thumbnail from buffer";
-            return false;
-        }
-    }
-
-    // Access the thumbnail in memory
-    libraw_processed_image_t *thumb = rawProcessor->dcraw_make_mem_thumb();
-    if (!thumb) {
-        qCritical() << "Failed to extract thumbnail to memory";
+    const int status = thumbnailIndex != -1
+        ? rawProcessor->unpack_thumb_ex(thumbnailIndex) : rawProcessor->unpack_thumb();
+    libraw_processed_image_t *thumb = nullptr;
+    if (status == LIBRAW_SUCCESS)
+        thumb = rawProcessor->dcraw_make_mem_thumb();
+    else if (status == LIBRAW_NO_THUMBNAIL)
+        thumb = developViewerPreview(*rawProcessor, result.request);
+    if (!thumb)
         return false;
-    }
 
-    result.previewUsed = QString("%1 of %2 (%3x%4 %5 %6)").arg(thumbnailIndex).arg(rawProcessor->imgdata.thumbs_list.thumbcount)
+    result.previewUsed = status == LIBRAW_NO_THUMBNAIL ? QStringLiteral("RAW half-size Bayer preview")
+        : QString("%1 of %2 (%3x%4 %5 %6)").arg(thumbnailIndex).arg(rawProcessor->imgdata.thumbs_list.thumbcount)
                              .arg(thumb->width).arg(thumb->height).arg(thumb->colors).arg(thumb->bits);
     if (thumb->type == LIBRAW_IMAGE_BITMAP) {
         const QImage bitmap = rawBitmapPreview(thumb->data, thumb->data_size,
@@ -280,7 +308,8 @@ bool RawDecoder::readPreviewAndMime(ImageData &result) {
         QByteArray png;
         QBuffer buffer(&png);
         buffer.open(QIODevice::WriteOnly);
-        if (bitmap.isNull() || !bitmap.save(&buffer, "PNG")) return false;
+        if (bitmap.isNull() || !bitmap.save(&buffer, "PNG", status == LIBRAW_NO_THUMBNAIL ? 100 : -1))
+            return false;
         auto storage = std::make_shared<QByteArray>(std::move(png));
         result.previewData = std::shared_ptr<char>(storage, storage->data());
         result.previewDataSize = storage->size();

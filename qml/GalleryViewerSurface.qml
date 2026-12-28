@@ -338,6 +338,12 @@ PixelGridScope {
         }
         Binding {
             target: videoPlaybackLoader.item
+            property: "viewerBackground"
+            value: background.color
+            when: videoPlaybackLoader.item !== null
+        }
+        Binding {
+            target: videoPlaybackLoader.item
             property: "foregroundColor"
             value: root.viewer.foregroundColor
             when: videoPlaybackLoader.item !== null

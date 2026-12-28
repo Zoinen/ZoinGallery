@@ -16,6 +16,7 @@ PixelGridScope {
     property var frameRevisionAtIdentityChange: 0
     property real devicePixelRatio: 1.0
     property real pixelAlignmentRevision: 0
+    property color viewerBackground: "transparent"
     property color foregroundColor: "#f3f4f6"
     property color mutedColor: "#c7c9cc"
     property var sharedFrameSource: null
@@ -321,9 +322,12 @@ PixelGridScope {
         y: alignedPosition.y
         width: root.snap(root.width)
         height: root.controlsRowHeight + root.trackRowHeight + (root.separateResumeRow ? root.snap(46) : 0)
+        // The viewer can be translucent. Match the visible margins beside the video.
+        readonly property color fadeColor: root.uiColor(
+            Qt.tint(root.Window.window?.color ?? "transparent", root.viewerBackground))
         gradient: Gradient {
-            GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: 1; color: "#dc000000" }
+            GradientStop { position: 0; color: Qt.alpha(controlsBar.fadeColor, 0) }
+            GradientStop { position: 1; color: controlsBar.fadeColor }
         }
         readonly property real buttonY: root.trackRowHeight + root.snap(11)
 

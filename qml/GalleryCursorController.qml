@@ -156,41 +156,30 @@ QtObject {
     }
 
     function updateVisualCursorForViewport() {
-        if (!controllerReady || galleryLayout.count <= 0) {
+        const target = controllerReady ? controller.currentIndex : -1
+        if (target < 0 || target >= galleryLayout.count) {
             visualCursorIndex = -1
             pendingVisualCursorIndex = -1
             return
         }
-        const target = pendingVisualCursorIndex >= 0
-                ? pendingVisualCursorIndex : controller.currentIndex
-        if (pendingVisualCursorIndex >= 0) {
-            // At the settled endpoint the authoritative target wins even if
-            // pixel rounding makes indexAt(anchor) resolve an adjacent cell.
-            if (!panelScrollAnimation.running
-                    && indexIntersectsViewport(target)) {
-                visualCursorIndex = target
+        // A reflow or catalog refresh can occur while the user has scrolled
+        // away from the cursor. Only continue a reveal started by navigation.
+        if (pendingVisualCursorIndex !== target || !panel.panelScrollAnimationRunning) {
+            pendingVisualCursorIndex = -1
+            visualCursorIndex = target
+            return
+        }
+        updateRevealCursor(target)
+    }
+
+    function updateRevealCursor(target) {
+        // Page navigation keeps the highlight at its viewport anchor until
+        // the destination arrives, even across disjoint visible ranges.
+        const anchored = cursorAtViewportAnchor()
+        if (anchored >= 0 && indexIntersectsViewport(anchored)) {
+            visualCursorIndex = anchored
+            if (anchored === target)
                 pendingVisualCursorIndex = -1
-                return
-            }
-            // Preserve the same viewport-relative cursor anchor used by
-            // MasonryMode navigation. As contentY advances, the highlight is
-            // handed to the item currently crossing that anchor. This keeps a
-            // visible cursor throughout Page navigation and repeated reveals,
-            // even when old and final target visibility intervals do not
-            // overlap.
-            const anchored = cursorAtViewportAnchor()
-            if (anchored >= 0 && indexIntersectsViewport(anchored)) {
-                visualCursorIndex = anchored
-                if (anchored === target)
-                    pendingVisualCursorIndex = -1
-                return
-            }
-        } else {
-            if (visualCursorIndex !== target && indexIntersectsViewport(target))
-                visualCursorIndex = target
-            // Ordinary wheel/scrollbar movement is allowed to move the
-            // authoritative cursor out of view. Only an active keyboard
-            // reveal may paint intermediate cursor identities.
             return
         }
         if (indexIntersectsViewport(visualCursorIndex))
@@ -375,7 +364,7 @@ QtObject {
         cursorChromeGeometryAnimation.stop()
         cursorChromeTransitionActive = false
         cursorChromeTargetIndex = -1
-        if (wasActive && controllerReady) {
+        if ((wasActive || pendingVisualCursorIndex >= 0) && controllerReady) {
             // Once the independent keyboard transition is abandoned, no
             // intermediate anchor identity may leak into ordinary wheel,
             // scrollbar or focus semantics. The logical cursor owns its row
@@ -412,6 +401,7 @@ QtObject {
                 && indexIntersectsViewport(previousIndex)) {
             visualCursorIndex = previousIndex
         }
-        updateVisualCursorForViewport()
+        // Page navigation can choose its destination before starting motion.
+        updateRevealCursor(targetIndex)
     }
 }

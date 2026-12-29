@@ -426,7 +426,12 @@ QtObject {
         if (currentItemCenterX < 0 || currentItemCenterY < 0)
             resetCurrentItemCenter(controller.currentIndex)
 
-        const stride = Math.max(1, Number(galleryLayout.density))
+        // The grid fits columns using the requested density, but rounds the
+        // row pitch to device pixels. Preserve the wheel offset in that grid.
+        const density = Math.max(1, Number(galleryLayout.density))
+        const currentGeometry = galleryLayout.indexGeometry(
+                    controller.currentIndex)
+        const stride = currentGeometry.height > 0 ? currentGeometry.height : density
         const paddingTop = Number(galleryLayout.paddingTop) || 0
         const paddingBottom = Number(galleryLayout.paddingBottom) || 0
         const usableHeight = Math.max(
@@ -442,8 +447,6 @@ QtObject {
                 ? Number(panelScrollAnimation.to) : galleryLayout.contentY
         const plannedContentY = Math.max(
                     0, Math.min(maximum, rawPlannedContentY))
-        const currentGeometry = galleryLayout.indexGeometry(
-                    controller.currentIndex)
         if (currentGeometry.width > 0 && currentGeometry.height > 0) {
             // Grid width changes can alter both column count and cell centers
             // without changing the current index. Always derive the Page
@@ -485,7 +488,7 @@ QtObject {
         const canvasWidth = Math.max(
                     1, galleryLayout.width - galleryLayout.paddingLeft
                        - galleryLayout.paddingRight)
-        const columns = Math.max(1, Math.floor(canvasWidth / stride))
+        const columns = Math.max(1, Math.floor(canvasWidth / density))
         const currentColumn = Math.max(
                     0, controller.currentIndex % columns)
         const atStart = destination <= epsilon

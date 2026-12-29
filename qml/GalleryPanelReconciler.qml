@@ -112,8 +112,7 @@ QtObject {
             reconciler.ensureSessionPreviews()
             panel.resetCurrentItemCenter(panel.controller.currentIndex)
             panel.selectionAnchorIndex = panel.controller.currentIndex
-            panel.coordinateVisualCursor(panel.controller.currentIndex,
-                                         panel.visualCursorIndex)
+            panel.updateVisualCursorForViewport()
             // A same-directory catalog replacement has already restored the
             // native stable-item anchor. Publish that offset before a queued
             // restore can overwrite it with the pre-sort scroll position.
@@ -132,11 +131,9 @@ QtObject {
             panel.traceBenchmarkStage("session.index.changed", {})
             if (panel.localCursorNavigation)
                 return
-            const previousVisualIndex = panel.visualCursorIndex
             panel.resetCurrentItemCenter(panel.controller.currentIndex)
             panel.selectionAnchorIndex = panel.controller.currentIndex
-            panel.coordinateVisualCursor(panel.controller.currentIndex,
-                                         previousVisualIndex)
+            panel.updateVisualCursorForViewport()
             if (panel.pathViewportPlacementPending) {
                 if (!panel.placeViewportForPathChange())
                     panel.schedulePathViewportPlacement(

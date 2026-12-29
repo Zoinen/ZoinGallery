@@ -605,6 +605,66 @@ private slots:
                                  1000);
     }
 
+    void wheelKeepsOffscreenCursorAfterReflow_data() {
+        QTest::addColumn<int>("cursor");
+        QTest::newRow("below") << 55;
+        QTest::newRow("above") << 0;
+    }
+
+    void wheelKeepsOffscreenCursorAfterReflow() {
+        QFETCH(int, cursor);
+        QVariantList catalog;
+        for (int i = 0; i < 100; ++i)
+            catalog.append(folderEntry(QString::number(i), i,
+                                       QStringLiteral("/tmp/folder-%1").arg(i)));
+        QQuickView view;
+        view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine());
+        QVERIFY(runtime);
+        auto *session = runtime->createExternalSession(QStringLiteral("wheel-cursor"));
+        QVERIFY(session);
+        QVERIFY(session->applyExternalCatalog(catalog, 1));
+        QVERIFY(session->applyExternalState(QString::number(cursor), cursor, {}, 1));
+        view.engine()->rootContext()->setContextProperty(QStringLiteral("testSession"), session);
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(view));
+        QVERIFY(panel);
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        panel->setProperty("presentationMode", QStringLiteral("details"));
+        auto *layout = panel->findChild<QQuickItem *>(QStringLiteral("galleryViewportItem"));
+        QVERIFY(layout);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(indexIsVisible(layout, cursor));
+        QTRY_COMPARE(panel->property("visualCursorIndex").toInt(), cursor);
+
+        // Leave the cursor outside the viewport, then force a layout reset
+        // as can happen during panel resize or a directory refresh.
+        const qreal initial = layout->property("contentY").toReal();
+        const qreal delta = cursor == 0 ? -120 : 120;
+        QSignalSpy changes(panel, SIGNAL(visualCursorIndexChanged()));
+        QVERIFY(changes.isValid());
+        QVERIFY(invokeWheel(panel, 0, delta * 5, Qt::NoModifier, 0, 0));
+        QTRY_VERIFY(!panel->property("panelScrollAnimationRunning").toBool());
+        QVERIFY(!indexIsVisible(layout, cursor));
+        QSignalSpy resets(layout, SIGNAL(layoutReset()));
+        panel->setWidth(panel->width() + 12);
+        QTRY_VERIFY(!resets.isEmpty());
+        const qreal start = layout->property("contentY").toReal();
+        QVERIFY(invokeWheel(panel, 0, -delta, Qt::NoModifier, 0, 0));
+        QTRY_VERIFY(!panel->property("panelScrollAnimationRunning").toBool());
+        QVERIFY(qAbs(layout->property("contentY").toReal() - start - delta) < 0.5);
+        QVERIFY(!indexIsVisible(layout, cursor));
+        QCOMPARE(session->currentIndex(), cursor);
+        QCOMPARE(panel->property("visualCursorIndex").toInt(), cursor);
+        QCOMPARE(panel->property("pendingVisualCursorIndex").toInt(), -1);
+        const qreal back = layout->property("contentY").toReal() - initial;
+        QVERIFY(invokeWheel(panel, 0, back, Qt::NoModifier, 0, 0));
+        QTRY_VERIFY(!panel->property("panelScrollAnimationRunning").toBool());
+        QVERIFY(indexIsVisible(layout, cursor));
+        QCOMPARE(panel->property("visualCursorIndex").toInt(), session->currentIndex());
+        QVERIFY(changes.isEmpty());
+    }
+
     void positionsInitialAndRecreatedAuthoritativeCursorInstantly_data() {
         QTest::addColumn<bool>("rememberViewport");
         QTest::newRow("anonymous") << false;
@@ -726,6 +786,8 @@ private slots:
         QTest::qWait(250);
         QCOMPARE(topLayout->property("contentY").toReal(), qreal(0));
         QVERIFY(!indexIsVisible(topLayout, 55));
+        QCOMPARE(topPanel->property("visualCursorIndex").toInt(), 55);
+        QCOMPARE(topPanel->property("pendingVisualCursorIndex").toInt(), -1);
         QVERIFY(!topAnimation->property("running").toBool());
         QVERIFY(!animationEverRan(*topAnimationSpy));
 

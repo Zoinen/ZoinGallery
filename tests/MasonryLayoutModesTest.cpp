@@ -7345,12 +7345,17 @@ private slots:
             QStringLiteral("galleryCursorChromeGeometryAnimation"));
         QVERIFY(panelItem && layout && scrollAnimation && chromeAnimation);
 
-        constexpr qreal density = 101.25;
-        constexpr qreal paddingTop = 2.75;
-        constexpr qreal paddingBottom = 1.5;
+        // A fractional zoom is rounded to whole device pixels by the layout.
+        // Page distances must follow that row pitch from any wheel offset.
+        const qreal dpr = view.devicePixelRatio();
+        panel->setProperty("devicePixelRatio", dpr);
+        constexpr qreal requestedDensity = 101.25;
+        const qreal density = qRound(requestedDensity * dpr) / dpr;
+        const qreal paddingTop = qRound(2.75 * dpr) / dpr;
+        const qreal paddingBottom = qRound(1.5 * dpr) / dpr;
         panelItem->setWidth(713.5);
         panelItem->setHeight(447.75);
-        layout->setDensity(density);
+        layout->setDensity(requestedDensity);
         layout->setSpacing(7);
         layout->setPaddingTop(paddingTop);
         layout->setPaddingBottom(paddingBottom);
@@ -7365,7 +7370,7 @@ private slots:
         const auto columns = [&]() {
             return qMax(1, int(std::floor(
                 (layout->width() - layout->paddingLeft()
-                 - layout->paddingRight()) / density)));
+                 - layout->paddingRight()) / requestedDensity)));
         };
         const auto rowsPerPage = [&]() {
             const qreal usable = qMax<qreal>(
@@ -7539,7 +7544,7 @@ private slots:
         // Height resize changes the integer page-row count. Width resize may
         // change both columns and cell centers; the live native geometry must
         // replace any stale cached X anchor before probing the target.
-        panelItem->setHeight(351.3);
+        panelItem->setHeight(density * 3.25);
         panelItem->setWidth(521.4);
         QCoreApplication::processEvents();
         QTRY_VERIFY_WITH_TIMEOUT(layout->height() < 400, 1000);
@@ -8032,9 +8037,11 @@ private slots:
                 QCOMPARE(panel->property("cursorChromeBorderColor")
                              .value<QColor>(), QColor(QStringLiteral("#1d5888")));
             } else {
+                // All entries in this fixture are marked, including the
+                // destination of the animated cursor.
                 QCOMPARE(panel->property("cursorChromeFillColor")
                              .value<QColor>(),
-                         panel->property("cursorColor").value<QColor>());
+                         panel->property("markedBackgroundColor").value<QColor>());
             }
             auto *underlay = findVisualItem(
                 panelItem, QStringLiteral("galleryCursorChromeUnderlay"));

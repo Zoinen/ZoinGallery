@@ -308,11 +308,7 @@ Item {
                 panel.scheduleCursorChromeLayoutRetarget()
             panel.resetCurrentItemCenter(
                         viewportRoot.controller.currentIndex)
-            if (!panel.panelScrollAnimationRunning)
-                panel.pendingVisualCursorIndex = -1
-            panel.coordinateVisualCursor(
-                        viewportRoot.controller.currentIndex,
-                        panel.visualCursorIndex)
+            panel.updateVisualCursorForViewport()
             if (!panel.presentationSwitchPending) {
                 if (panel.pathViewportPlacementPending)
                     panel.schedulePathViewportPlacement("layout-reset")
@@ -332,11 +328,7 @@ Item {
             panel.cancelCursorChromeTransition()
             panel.resetCurrentItemCenter(
                         viewportRoot.controller.currentIndex)
-            if (!panel.panelScrollAnimationRunning)
-                panel.pendingVisualCursorIndex = -1
-            panel.coordinateVisualCursor(
-                        viewportRoot.controller.currentIndex,
-                        panel.visualCursorIndex)
+            panel.updateVisualCursorForViewport()
             if (panel.pathViewportPlacementPending)
                 panel.schedulePathViewportPlacement("count-changed")
             else
@@ -353,7 +345,8 @@ Item {
                 panel.scheduleViewportUpdate(false)
         }
         onContentYChanged: {
-            viewportRoot.panelRoot.updateVisualCursorForViewport()
+            if (viewportRoot.panelRoot.pendingVisualCursorIndex >= 0)
+                viewportRoot.panelRoot.updateVisualCursorForViewport()
             viewportRoot.panelRoot.refreshHoveredIndex()
             if (viewportRoot.panelRoot.pathViewportPlacementPending) {
                 viewportRoot.panelRoot.traceBenchmarkStage(

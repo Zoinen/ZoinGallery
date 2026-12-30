@@ -132,6 +132,11 @@ find_package(JPEG REQUIRED)
 find_package(libjpeg-turbo REQUIRED)
 find_package(libheif REQUIRED)
 find_package(libavif REQUIRED)
+if(ZOIN_REQUIRE_CONAN_PSD)
+    find_package(F4Psd CONFIG REQUIRED)
+else()
+    find_package(F4Psd CONFIG QUIET)
+endif()
 find_package(WebP REQUIRED)
 
 if (NOT DEFINED WEBP_INCLUDE_DIR)
@@ -729,7 +734,7 @@ if(BUILD_TESTING)
             Qt${QT_VERSION_MAJOR}::Multimedia Qt${QT_VERSION_MAJOR}::QuickPrivate)
     endif()
     if(ZOIN_ENABLE_VIDEO_PLAYBACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        target_sources(ViewerResampleGpuTests PRIVATE tests/MacVideoPresentationChecks.mm)
+        target_sources(ViewerResampleGpuTests PRIVATE tests/MacVideoPresentationChecks.mm tests/MacHdrWindowCapture.mm)
         target_link_libraries(ViewerResampleGpuTests PRIVATE "-framework ScreenCaptureKit")
     endif()
     add_test(NAME ViewerResampleGpuTest COMMAND ViewerResampleGpuTests)
@@ -1113,6 +1118,7 @@ set(ZOIN_QML_FILES
       qml/GalleryViewerSurface.qml
       qml/GalleryViewerTransitionController.qml
       qml/FlickableZoomable.qml
+      qml/ViewerHdrPhotos.qml
       qml/ViewerImageLayer.qml
       qml/ViewerSourceController.qml
       qml/ViewerViewportMotion.qml
@@ -1185,6 +1191,15 @@ qt_add_shaders(ZoinGalleryQml zoin_gallery_shaders
         "resources/sphere.frag"
         "resources/outline.frag")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    qt_add_shaders(ZoinGalleryQml zoin_gallery_hdr_still_shader
+        NOGLSL NOHLSL
+        PREFIX "/ZoinGallery"
+        OUTPUTS "resources/viewer_resample_hdr_still.frag.qsb"
+        DEFINES ZOIN_HDR_STILL=1
+        FILES "resources/viewer_resample.frag")
+endif()
+
 if(ZOIN_ENABLE_VIDEO_PLAYBACK)
     # Compile HLSL to DXBC at build time on Windows. Compiling the video
     # resampler during its first Direct3D draw can block the UI for seconds.
@@ -1255,6 +1270,7 @@ qt_add_resources(ZoinGalleryQml zoin_gallery_assets
         resources/WindowFullscreen.svg
         resources/ExifCamera.svg
         resources/ExifDateTime.svg
+        resources/ExifHdr.svg
         resources/ExifImage.svg
         resources/ExifLocation.svg
         resources/ExifShooting.svg
@@ -1295,7 +1311,10 @@ if(Qt6_VERSION VERSION_GREATER_EQUAL "6.11")
         INSTALLED_QMLDIR_PATH "lib/qml/ZoinGallery/qmldir")
 endif()
 set(ZOIN_QML_CPP_SOURCES ViewerResampleEffect.h ViewerResampleEffect.cpp
-    MacVideoEdr.h MacVideoEdr.cpp)
+    MacVideoEdr.h MacVideoEdr.cpp MacHdrImage.h MacHdrImage.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    list(APPEND ZOIN_QML_CPP_SOURCES MacHdrImage_mac.mm MacTiffGainMap.h MacTiffGainMap.mm)
+endif()
 if(ZOIN_ENABLE_VIDEO_PLAYBACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     list(APPEND ZOIN_QML_CPP_SOURCES MacVideoEdr_mac.mm MacVideoSample.mm MacVideoSample.h)
 endif()
@@ -1416,6 +1435,10 @@ target_link_libraries(ZoinGalleryCore PRIVATE
     Qt${QT_VERSION_MAJOR}::QuickControls2ImplPrivate
     Qt${QT_VERSION_MAJOR}::QuickVectorImageGeneratorPrivate
     avif)
+if(TARGET F4PsdDecoder)
+    target_compile_definitions(ZoinGalleryCore PRIVATE ZOIN_ENABLE_PSD)
+    target_link_libraries(ZoinGalleryCore PRIVATE F4PsdDecoder)
+endif()
 if(ZOIN_ENABLE_VIDEO_THUMBNAILS)
     target_link_libraries(ZoinGalleryCore PUBLIC
         Qt${QT_VERSION_MAJOR}::Multimedia)
@@ -1432,6 +1455,10 @@ target_link_libraries(ZoinGalleryQml PRIVATE
     Qt${QT_VERSION_MAJOR}::Quick
     Qt${QT_VERSION_MAJOR}::GuiPrivate
     Qt${QT_VERSION_MAJOR}::QuickControls2)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_link_libraries(ZoinGalleryQml PRIVATE Qt6::QuickPrivate Qt6::Concurrent
+        "-framework AppKit" "-framework CoreImage" "-framework ImageIO" "-framework Metal" "-framework QuartzCore")
+endif()
 if(ZOIN_ENABLE_VIDEO_PLAYBACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(ZoinGalleryQml PRIVATE ${ZOIN_FFMPEG_TARGETS}
         "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework QuartzCore")

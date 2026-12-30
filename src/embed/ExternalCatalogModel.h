@@ -182,6 +182,7 @@ signals:
     void viewerImageUrlChanged();
     void viewerSourceAtChanged(int row);
     void viewerRequestStateAtChanged(int row);
+    void viewerFitPlanned(const QList<int> &rows);
     void fileFieldsRead(const QVariantMap &update);
     void fileFieldsReadBatch(const QVariantList &updates);
 

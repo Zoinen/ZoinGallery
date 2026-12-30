@@ -163,6 +163,7 @@ public:
 signals:
     void imageProbeReady(const ZoinGallery::ImageProbeResult &result);
     void imageInfoReady(const ImageInfo &result);
+    void imageSourceAccessChanged();
     void imagesInfoReady(const QList<ImageInfo> &result);
     void vectorSourceReady(const ImageDecodeRequest &request, const VectorSourcePtr &source);
     void imageReady(const ImageDecodeRequest &request, const QImage &image, const DecodedImageInfo &decodedInfo);

@@ -11,8 +11,8 @@ public:
     QStringList supportedFormats() override;
 
     bool readMetadata(ImageInfo& result) override;
-    bool readPreviewAndMime(ImageData &result) override;
-    QImage decode(const QString& mimeType, const QByteArray& data, QSize targetSize) override { return QImage(); }
+    bool readPreviewAndMime(ImageData &) override { return false; }
+    QImage decode(const QString &mimeType, const QByteArray &data, QSize targetSize) override;
 };
 
 #endif // PNGMETADATAREADER_H

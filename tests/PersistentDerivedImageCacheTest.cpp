@@ -675,6 +675,46 @@ private slots:
         QCOMPARE(PersistentImageCache::retrieveImage(request, true).size(), frame.size());
     }
 
+    void undersizedViewerFitCacheIsReplaced() {
+        auto request = requestFor(QStringLiteral("localStat"));
+        request.viewerRequest = true;
+        request.fitToViewerRequest = true;
+        auto smaller = request;
+        smaller.targetSize -= QSize(1, 1);
+        const QImage smallFrame = testImage(smaller.targetSize);
+        QByteArray legacy = PersistentImageCache::createImageForCache(smaller, smallFrame);
+        QVERIFY(!legacy.isEmpty());
+        // Older versions could save these pixels under the larger requested tier.
+        QDataStream header(&legacy, QIODevice::ReadWrite);
+        header.setVersion(QDataStream::Qt_6_0);
+        quint32 magic;
+        quint16 version;
+        QString sourceKey, revision, authority;
+        qint64 sourceSize;
+        quint8 artifact;
+        header >> magic >> version >> sourceKey >> revision >> authority >> sourceSize >> artifact;
+        header << request.targetSize;
+        QCOMPARE(header.status(), QDataStream::Ok);
+
+        const QImage fullFrame = testImage(request.targetSize, qRgb(80, 180, 30));
+        persist(request, fullFrame);
+        const QDir directory(cacheRoot.filePath("zg_derived_v1"));
+        const auto entries = directory.entryList({"*.zgd"}, QDir::Files);
+        QCOMPARE(entries.size(), 1);
+        QFile file(directory.filePath(entries.first()));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write(legacy), legacy.size());
+        file.close();
+
+        QVERIFY(!PersistentImageCache::hasImage(request));
+        QVERIFY(PersistentImageCache::retrieveImage(request).isNull());
+        QVERIFY(PersistentImageCache::createImageForCache(request, smallFrame).isEmpty());
+        PersistentDerivedImageCache::storeViewerFitFrame(
+            request, fullFrame, PersistentDerivedImageCache::writeGeneration());
+        QVERIFY(PersistentImageCache::hasImage(request));
+        QCOMPARE(PersistentImageCache::retrieveImage(request).size(), request.targetSize);
+    }
+
     void exactSizeThumbnailFromExistingCacheStillLoads() {
         auto request = requestFor(QStringLiteral("localStat"));
         request.thumbnailTransformKey = QStringLiteral("thumbnail-aspect-v1");

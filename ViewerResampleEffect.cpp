@@ -1,3 +1,4 @@
+#include "MacHdrImage.h"
 #include "ViewerResampleEffect.h"
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
 #include "VideoColorSpace.h"
@@ -251,7 +252,7 @@ class ResampleMaterial;
 class ResampleShader final : public QSGMaterialShader
 {
 public:
-    explicit ResampleShader(bool videoShader, bool referenceShader, bool convertVideoToLinear, bool hdrOutput)
+    explicit ResampleShader(bool videoShader, bool referenceShader, bool convertVideoToLinear, bool hdrOutput, bool hdrStill)
     {
         setShaderFileName(VertexStage,
             videoShader
@@ -266,7 +267,8 @@ public:
                     : referenceShader
                     ? QStringLiteral(":/ZoinGallery/resources/viewer_resample_video_reference.frag.qsb")
                     : QStringLiteral(":/ZoinGallery/resources/viewer_resample_video.frag.qsb"))
-                : QStringLiteral(":/ZoinGallery/resources/viewer_resample.frag.qsb"));
+                : hdrStill ? QStringLiteral(":/ZoinGallery/resources/viewer_resample_hdr_still.frag.qsb")
+                           : QStringLiteral(":/ZoinGallery/resources/viewer_resample.frag.qsb"));
     }
 
     bool updateUniformData(RenderState &state, QSGMaterial *newMaterial,
@@ -279,7 +281,7 @@ class ResampleMaterial final : public QSGMaterial
 {
 public:
     explicit ResampleMaterial(QQuickWindow *window
-                              , bool reference, bool conversion, bool hdr
+                              , bool reference, bool conversion, bool hdr, bool still
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
                               , bool useVideoShader
 #endif
@@ -291,6 +293,7 @@ public:
         referenceShader = videoShader && reference;
         convertVideoToLinear = videoShader && conversion;
         hdrOutput = videoShader && hdr;
+        hdrStill = still;
         setFlag(RequiresFullMatrix, true);
         // The conversion target stores source data, not a presentation fade.
         // Disable blending to preserve float32 premultiplied texels exactly.
@@ -303,6 +306,8 @@ public:
     QSGMaterialType *type() const override
     {
         static QSGMaterialType imageType;
+        static QSGMaterialType hdrStillType;
+        if (hdrStill) return &hdrStillType;
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
         static QSGMaterialType videoType;
         static QSGMaterialType videoReferenceType;
@@ -332,7 +337,7 @@ public:
             qInfo() << "[FIX:viewer-sampling] video=" << videoShader
                     << "reference=" << referenceShader
                     << "linearConversion=" << convertVideoToLinear;
-        return new ResampleShader(videoShader, referenceShader, convertVideoToLinear, hdrOutput);
+        return new ResampleShader(videoShader, referenceShader, convertVideoToLinear, hdrOutput, hdrStill);
     }
 
     QPointer<QSGTextureProvider> provider;
@@ -355,6 +360,9 @@ public:
     bool referenceShader = false;
     bool convertVideoToLinear = false;
     bool hdrOutput = false;
+    bool hdrStill = false;
+    ZoinGallery::MacHdrImage::TransferCurve transferCurve{};
+    std::array<float, 2> hdrStillHeadroom{};
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
     QPointer<QSGTextureProvider> linearProvider;
     QRhi *rhi = nullptr;
@@ -489,6 +497,16 @@ bool ResampleShader::updateUniformData(RenderState &state, QSGMaterial *newMater
         }
     }
     std::memcpy(buffer->data(), &uniforms, uniformByteSize);
+    if (material->hdrStill) {
+        constexpr qsizetype curveOffset = 176;
+        constexpr qsizetype headroomOffset = curveOffset + sizeof(material->transferCurve);
+        if (buffer->size() < headroomOffset + qsizetype(sizeof(material->hdrStillHeadroom)))
+            return false;
+        std::memcpy(buffer->data() + curveOffset, material->transferCurve.data(),
+                    sizeof(material->transferCurve));
+        std::memcpy(buffer->data() + headroomOffset, material->hdrStillHeadroom.data(),
+                    sizeof(material->hdrStillHeadroom));
+    }
     return true;
 }
 
@@ -590,14 +608,14 @@ class ResampleNode final : public QObject, public QSGGeometryNode
 {
 public:
     explicit ResampleNode(QQuickWindow *window
-                          , bool reference, bool conversion, bool hdr
+                          , bool reference, bool conversion, bool hdr, bool still
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
                           , bool useVideoShader
 #endif
                           )
         : geometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4),
           material(window
-                   , reference, conversion, hdr
+                   , reference, conversion, hdr, still
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
                    , useVideoShader
 #endif
@@ -855,6 +873,24 @@ void ViewerResampleEffect::setConvertVideoToLinear(bool enabled)
     update();
 }
 
+void ViewerResampleEffect::setHdrStillHeadroom(QVector2D headroom)
+{
+    if (m_hdrStillHeadroom == headroom)
+        return;
+    m_hdrStillHeadroom = headroom;
+    emit hdrStillHeadroomChanged();
+    update();
+}
+
+void ViewerResampleEffect::setHdrStill(bool enabled)
+{
+    if (m_hdrStill == enabled)
+        return;
+    m_hdrStill = enabled;
+    emit hdrStillChanged();
+    update();
+}
+
 void ViewerResampleEffect::setHdrOutput(bool enabled)
 {
     if (m_hdrOutput == enabled) return;
@@ -1040,6 +1076,11 @@ QSGNode *ViewerResampleEffect::updatePaintNode(QSGNode *oldNode, UpdatePaintNode
         return nullptr;
     }
 
+    if (node && node->material.hdrStill != m_hdrStill) {
+        delete node;
+        node = nullptr;
+    }
+
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
     ViewerVideoFrameSource *videoSource = m_videoSource.data();
     const auto videoSnapshot = videoSource
@@ -1057,7 +1098,7 @@ QSGNode *ViewerResampleEffect::updatePaintNode(QSGNode *oldNode, UpdatePaintNode
 #endif
 
     if (!node) {
-        node = new ResampleNode(window(), m_referenceSampling, m_convertVideoToLinear, m_hdrOutput
+        node = new ResampleNode(window(), m_referenceSampling, m_convertVideoToLinear, m_hdrOutput, m_hdrStill
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK
                                 , useVideoShader
 #endif
@@ -1146,6 +1187,11 @@ QSGNode *ViewerResampleEffect::updatePaintNode(QSGNode *oldNode, UpdatePaintNode
     material.checkerboardSize = m_checkerboardSize;
     material.borderRadius = m_borderRadius;
     material.intermediate = m_intermediate;
+    if (material.hdrStill && !material.intermediate) {
+        material.hdrStillHeadroom = {m_hdrStillHeadroom.x(), m_hdrStillHeadroom.y()};
+        if (const auto *curve = ZoinGallery::MacHdrImage::transferCurve(window()))
+            material.transferCurve = *curve;
+    }
     material.pixelAligned = m_pixelAligned;
     material.pixelAlignedIdentity = m_pixelAlignedIdentity;
     material.nearestNeighbor = m_nearestNeighbor;

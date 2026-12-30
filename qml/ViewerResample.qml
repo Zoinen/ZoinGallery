@@ -9,6 +9,7 @@ ViewerResampleEffect {
     // Only the final pass follows viewport geometry. Half-size levels remain
     // unchanged during pan/zoom and ShaderEffectSource caches their rendering.
     property var imageSource: null
+    property size stillTextureSize: Qt.size(0, 0)
     property var videoFrameSource: null
     property bool cacheVideoPresentation: true
     property bool cacheVideoConversion: true
@@ -95,10 +96,10 @@ ViewerResampleEffect {
 
     readonly property size imagePixelSize: videoFrameSource
         && videoFrameSource.hasFrame ? videoFrameSource.frameSize
-        : (imageSource ? imageSource.sourceSize : Qt.size(0, 0))
+        : hdrStill ? stillTextureSize : (imageSource?.sourceSize ?? Qt.size(0, 0))
     readonly property string imageKey: videoFrameSource
         && videoFrameSource.hasFrame ? "video-frame-source"
-        : (imageSource ? imageSource.source.toString() : "")
+        : hdrStill ? "hdr-still" : (imageSource?.source?.toString() ?? "")
     readonly property int naturalLevels: levelForSize(imagePixelSize, viewportSize)
     readonly property bool preferDirectVideoSampling: {
         if (!videoFrameSource || !videoFrameSource.hasFrame || naturalLevels !== 1)
@@ -268,6 +269,7 @@ ViewerResampleEffect {
                 sourceExtent: Qt.size(
                     Math.min(level.inputPixelSize.width, level.pixelSize.width * 2),
                     Math.min(level.inputPixelSize.height, level.pixelSize.height * 2))
+                hdrStill: root.hdrStill
                 intermediate: true
             }
 
@@ -277,7 +279,7 @@ ViewerResampleEffect {
                 sourceRect: Qt.rect(0, 0, level.pixelSize.width,
                                    level.pixelSize.height)
                 textureSize: level.pixelSize
-                format: ShaderEffectSource.RGBA8
+                format: root.hdrStill ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
                 hideSource: true
                 live: true
                 mipmap: false

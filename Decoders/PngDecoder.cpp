@@ -1,9 +1,12 @@
 #include "PngDecoder.h"
+#include "PagedImageDocument.h"
 #include "ImageFile.h"
 
 #include <png.h>
 #include <cstdio>
+#include <cstring>
 
+#include <QColorSpace>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -69,28 +72,94 @@ bool PngDecoder::readMetadata(ImageInfo &result) {
     return true;
 }
 
-bool PngDecoder::readPreviewAndMime(ImageData &result) {
-    if (!isFormatSupported(result.request.info.formatHint())) {
-        return false;
+namespace {
+struct PngInput {
+    QByteArrayView remaining;
+    QImage image;
+};
+
+void readBytes(png_structp png, png_bytep destination, png_size_t length)
+{
+    auto &input = *static_cast<PngInput *>(png_get_io_ptr(png));
+    if (length > size_t(input.remaining.size()))
+        png_error(png, "Truncated PNG");
+    std::memcpy(destination, input.remaining.data(), length);
+    input.remaining = input.remaining.sliced(qsizetype(length));
+}
+}
+
+QImage PngDecoder::decode(const QString &mimeType, const QByteArray &data, QSize)
+{
+    if (mimeType != QStringLiteral("image/png") || data.size() < 8
+        || png_sig_cmp(reinterpret_cast<png_const_bytep>(data.constData()), 0, 8) != 0)
+        return {};
+
+    auto input = std::make_unique<PngInput>();
+    input->remaining = data;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png)
+        return {};
+    png_infop info = png_create_info_struct(png);
+    if (!info || setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return {};
     }
 
-    // For PNG, we can use the original file as the preview
-    QFile file(result.request.info.path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        qCritical() << "Failed to open file:" << result.request.info.path;
-        return false;
+    png_set_read_fn(png, input.get(), readBytes);
+    png_read_info(png, info);
+    const QSize size(int(png_get_image_width(png, info)), int(png_get_image_height(png, info)));
+    const int colorType = png_get_color_type(png, info);
+    // Keep Qt's general PNG path for ordinary files. A large 16-bit PNG
+    // exceeds its allocation limit, so decode the SDR fallback straight to
+    // 8 bits. The native HDR presentation reads the original independently.
+    if (png_get_bit_depth(png, info) != 16 || ZoinGallery::validPageRaster(size)
+        || !ZoinGallery::validPageSourceRaster(size)) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return {};
     }
+    const bool alpha = (colorType & PNG_COLOR_MASK_ALPHA) || png_get_valid(png, info, PNG_INFO_tRNS);
+    if (png_get_valid(png, info, PNG_INFO_tRNS))
+        png_set_tRNS_to_alpha(png);
+    if (!(colorType & PNG_COLOR_MASK_COLOR))
+        png_set_gray_to_rgb(png);
+    if (!alpha)
+        png_set_filler(png, 65535, PNG_FILLER_AFTER);
+    png_set_scale_16(png);
+    const int passes = png_set_interlace_handling(png);
+    png_read_update_info(png, info);
 
-    QByteArray fileData = file.readAll();
-    // previewData is shared_ptr<char>; provide an array deleter for the
-    // array allocated here. Using shared_ptr's scalar default deleter is
-    // undefined behaviour and can corrupt later thumbnail work.
-    result.previewData = std::shared_ptr<char>(
-        new char[fileData.size()], std::default_delete<char[]>());
-    std::copy(fileData.begin(), fileData.end(), result.previewData.get());
-    result.previewDataSize = fileData.size();
-    result.previewMimeType = "image/png";
-    result.previewUsed = "Original PNG file";
+    input->image = QImage(size, alpha ? QImage::Format_RGBA8888 : QImage::Format_RGBX8888);
+    if (input->image.isNull() || png_get_rowbytes(png, info) != png_size_t(input->image.bytesPerLine())) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return {};
+    }
+    for (int pass = 0; pass < passes; ++pass) {
+        for (int y = 0; y < size.height(); ++y)
+            png_read_row(png, input->image.scanLine(y), nullptr);
+    }
+    png_read_end(png, nullptr);
 
-    return true;
+    QColorSpace colorSpace;
+#ifdef PNG_cICP_SUPPORTED
+    png_byte primaries = 0, transfer = 0, matrix = 0, fullRange = 0;
+    if (png_get_cICP(png, info, &primaries, &transfer, &matrix, &fullRange)
+        && primaries == 9 && matrix == 0 && fullRange == 1) {
+        if (transfer == 16)
+            colorSpace = QColorSpace::Bt2100Pq;
+        else if (transfer == 18)
+            colorSpace = QColorSpace::Bt2100Hlg;
+    }
+#endif
+    if (!colorSpace.isValid()) {
+        png_charp profileName = nullptr;
+        png_bytep profileBytes = nullptr;
+        png_uint_32 profileLength = 0;
+        int compression = 0;
+        if (png_get_iCCP(png, info, &profileName, &compression, &profileBytes, &profileLength))
+            colorSpace = QColorSpace::fromIccProfile(
+                QByteArray(reinterpret_cast<const char *>(profileBytes), profileLength));
+    }
+    input->image.setColorSpace(colorSpace);
+    png_destroy_read_struct(&png, &info, nullptr);
+    return std::move(input->image);
 }

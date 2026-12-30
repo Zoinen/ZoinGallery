@@ -34,6 +34,14 @@ FocusScope {
     onPreviewEntryIdChanged: applyPreviewEntry()
 
     readonly property alias flickableArea: viewerSurface.viewport
+    property bool imageHdrEnabled: true
+    onImageHdrEnabledChanged: {
+        if (!imageHdrEnabled)
+            scheduleDecodeRequest()
+    }
+    readonly property bool imageHdrActive: flickableArea.image.hdrActive
+    readonly property real imageHdrHeadroom: flickableArea.image.hdrDisplayHeadroom
+    readonly property string imageHdrFormat: flickableArea.image.hdrFormat
     readonly property alias transitionFrame: viewerSurface.transitionFrame
     readonly property alias viewerNavigationNeighborImage:
         viewerSurface.navigationNeighborImage
@@ -213,14 +221,16 @@ FocusScope {
     property var pendingCommittedViewport: null
     property int pendingCommittedViewportAttempts: 0
 
+    readonly property size viewerNavigationTargetPixelSize:
+        flickableArea.image.hdrNeighbor?.pixelSize ?? viewerNavigationTargetOriginalSize
     readonly property bool viewerNavigationTargetHasSize:
-        viewerNavigationTargetOriginalSize.width > 1
-        && viewerNavigationTargetOriginalSize.height > 1
+        viewerNavigationTargetPixelSize.width > 1
+        && viewerNavigationTargetPixelSize.height > 1
         && transitionFrame.width > 0 && transitionFrame.height > 0
     readonly property size viewerNavigationTargetDisplayOriginalSize:
         viewerNavigationTargetHasSize
-        ? Qt.size(viewerNavigationTargetOriginalSize.width / devicePixelRatio,
-                  viewerNavigationTargetOriginalSize.height / devicePixelRatio)
+        ? Qt.size(viewerNavigationTargetPixelSize.width / devicePixelRatio,
+                  viewerNavigationTargetPixelSize.height / devicePixelRatio)
         : Qt.size(0, 0)
     readonly property size viewerNavigationTargetEffectiveOriginalSize:
         viewerNavigationTargetHasSize
@@ -709,12 +719,22 @@ FocusScope {
         viewport: root.flickableArea
     }
 
+    function handleImageHdrKey(event, down) {
+        if (event.key !== Qt.Key_H || event.modifiers !== Qt.NoModifier
+                || !flickableArea.hdrImageSession || flickableArea.hdrImageIndex < 0)
+            return false
+        event.accepted = true
+        if (down && !event.isAutoRepeat)
+            imageHdrEnabled = !imageHdrEnabled
+        return true
+    }
+
     Keys.onPressed: event => {
-        if (!pageView.handleKey(event, true) && (!hostKeyHandler || !hostKeyHandler(event, true)))
+        if (!handleImageHdrKey(event, true) && !pageView.handleKey(event, true) && (!hostKeyHandler || !hostKeyHandler(event, true)))
             inputState.handlePressed(event)
     }
     Keys.onReleased: event => {
-        if (!pageView.handleKey(event, false) && (!hostKeyHandler || !hostKeyHandler(event, false)))
+        if (!handleImageHdrKey(event, false) && !pageView.handleKey(event, false) && (!hostKeyHandler || !hostKeyHandler(event, false)))
             inputState.handleReleased(event)
     }
 

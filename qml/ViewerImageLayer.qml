@@ -17,6 +17,25 @@ Item {
     readonly property alias nativeImage: nativeImage
     readonly property alias cropImage: cropImage
     readonly property alias shader: imageShader
+    readonly property var selectedPhoto: hdrPhotos.item?.selected ?? null
+    readonly property var displayedPhoto: hdrPhotos.item?.displayed ?? null
+    readonly property var hdrSource: displayedPhoto?.active ? displayedPhoto : null
+    readonly property bool hdrPresentationPending: viewport.imageHdrEnabled && viewport.active
+        && hdrPhotos.active && viewport.hdrImageIndex >= 0 && (hdrPhotos.item?.pending ?? true)
+    readonly property bool hdrNeighborPending: viewport.imageHdrEnabled && viewport.active
+        && hdrPhotos.active && viewport.hdrNeighborIndex >= 0 && (hdrPhotos.item?.neighborPending ?? true)
+    readonly property bool hdrNeighborAwaited: hdrPhotos.item?.neighbor?.awaitedHdr ?? false
+    readonly property var hdrNeighbor: !hdrNeighborPending && hdrPhotos.item?.neighbor?.active
+        ? hdrPhotos.item.neighbor : null
+    signal hdrFallbackRequested()
+    function presentHdrFallback() {
+        hdrPhotos.item?.presentFallback()
+    }
+    readonly property string hdrFormat: selectedPhoto?.hdrFormat ?? ""
+    readonly property real hdrDisplayHeadroom: selectedPhoto?.displayHeadroom ?? 1
+    readonly property vector2d hdrHeadroom: Qt.vector2d(
+        hdrSource?.displayHeadroom ?? 1, hdrSource?.contentHeadroom ?? 1)
+    readonly property bool hdrActive: hdrSource !== null && hdrSource === selectedPhoto
     readonly property real dpr: Math.max(0.01, viewport.devicePixelRatio)
     // Materialize the host transform revision as a local notifying property.
     // Accessing it only through the required `var` inside a JS helper can make
@@ -147,7 +166,7 @@ Item {
         return Qt.point(x + corrected.x - originX, y + corrected.y - originY)
     }
 
-    opacity: viewport.vectorMode || viewport.imageTextureReady ? 1 : 0
+    opacity: viewport.vectorMode || viewport.imageTextureReady || hdrSource ? 1 : 0
     width: viewport.animatedEffectiveWidth * viewport.zoomScale
     height: viewport.animatedEffectiveHeight * viewport.zoomScale
 
@@ -258,7 +277,11 @@ Item {
                 && root.fromLevel === 1 && baseImage.status === Image.Ready
                 && baseImage.sourceSize.width + 1 >= viewportSize.width
                 && baseImage.sourceSize.height + 1 >= viewportSize.height
+            hdrStill: root.hdrSource !== null
+            hdrStillHeadroom: root.hdrHeadroom
+            stillTextureSize: root.hdrSource?.textureSize ?? Qt.size(0, 0)
             imageSource: {
+                if (root.hdrSource) return root.hdrSource
                 if (root.viewport.vectorMode) return null
                 if (root.viewport.videoMode) {
                     if (root.viewport.videoDisplayFailed
@@ -339,9 +362,44 @@ Item {
                 showCheckerboard: imageShader.showCheckerboard
                 checkerboardSize: imageShader.checkerboardSize
                 checkerboardOffset: Qt.vector2d(x * root.dpr, y * root.dpr)
-                visible: nativeImage.status !== Image.Ready
+                visible: !root.hdrSource && nativeImage.status !== Image.Ready
                          && cropImage.status === Image.Ready
                          && !root.viewport.zoomFitView
+            }
+        }
+        ViewerResample {
+            id: hdrDetail
+            objectName: "galleryViewerHdrDetail"
+            readonly property rect crop: root.hdrSource?.detailRect ?? Qt.rect(0, 0, 0, 0)
+            visible: root.hdrSource !== null && crop.width > 0 && crop.height > 0
+            readonly property point alignedOrigin: root.alignedPosition(parent,
+                crop.x * parent.width, crop.y * parent.height, width, height, 0, false, false, root.moving)
+            x: alignedOrigin.x
+            y: alignedOrigin.y
+            width: root.moving ? crop.width * parent.width : root.snapExtent(crop.width * parent.width)
+            height: root.moving ? crop.height * parent.height : root.snapExtent(crop.height * parent.height)
+            imageSource: visible ? root.hdrSource.detailSource : null
+            hdrStill: visible
+            hdrStillHeadroom: root.hdrHeadroom
+            stillTextureSize: root.hdrSource?.detailSize ?? Qt.size(0, 0)
+            viewportSize: Qt.size(width * root.dpr, height * root.dpr)
+            nearestNeighbor: root.viewport.nearestNeighbor
+            hardwareSampling: root.viewport.hardwareSampling
+            pixelAligned: !root.moving
+            showCheckerboard: imageShader.showCheckerboard
+            checkerboardSize: imageShader.checkerboardSize
+            checkerboardOffset: Qt.vector2d(x * root.dpr, y * root.dpr)
+        }
+
+        Loader {
+            id: hdrPhotos
+            anchors.fill: parent
+            active: root.viewport.hdrImageSession !== null
+                    && (root.viewport.hdrImageIndex >= 0 || root.viewport.hdrNeighborIndex >= 0
+                        || root.viewport.hdrFitPrefetchRows.length > 0)
+            sourceComponent: ViewerHdrPhotos {
+                viewport: root.viewport
+                onFallbackRequested: root.hdrFallbackRequested()
             }
         }
     }

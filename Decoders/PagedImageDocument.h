@@ -40,10 +40,13 @@ public:
 };
 
 QSize boundedPageRaster(QSizeF size, QSize target, bool allowUpscale);
+inline constexpr qsizetype MaximumPageSourcePixels = 64 * 1024 * 1024;
 bool validPageRaster(QSize size);
+bool validPageSourceRaster(QSize size);
 
 std::unique_ptr<PagedImageDocument> openWebpPages(const QString &path);
 std::unique_ptr<PagedImageDocument> openAvifPages(const QString &path);
+bool avifHasIsoGainMap(const QString &path);
 std::unique_ptr<PagedImageDocument> openHeifPages(const QString &path);
 std::unique_ptr<PagedImageDocument> openRawPages(const QString &path);
 

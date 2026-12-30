@@ -174,7 +174,7 @@ QtObject {
                     || signedVelocity > 900)
         if (shouldCommit)
             viewer.viewerNavigationGestureCommitted = true
-        if (pdfTarget) {
+        if (pdfTarget || neighborImage.presentationPending) {
             if (shouldCommit)
                 commitViewerNavigation()
             else
@@ -214,13 +214,16 @@ QtObject {
                     viewer.viewerNavigationTargetOriginalSize.height)
         const canAdoptFitTransition = viewport.zoomFitView
                 && !viewer.sphericViewerMode && targetSourceLevel === 1
+                && !neighborImage.presentationPending && !viewport.image.hdrNeighbor
                 && targetSource.toString() !== ""
                 && targetOriginalSize.width > 1
                 && targetOriginalSize.height > 1
                 && neighborImage.status === Image.Ready
         viewer.viewerNavigationGestureCommitted = true
         startViewerNavigationResidualSuppression()
-        resetViewerNavigation()
+        const transferringHdr = viewport.image.hdrNeighborPending || viewport.image.hdrNeighbor !== null
+        if (!transferringHdr)
+            resetViewerNavigation()
         if (target >= 0 && target !== viewer.presentedIndex) {
             if (canAdoptFitTransition) {
                 // The prepared frame already visible at the end of the swipe
@@ -243,6 +246,10 @@ QtObject {
             if (preserveViewport)
                 motion.committedViewportTimer.restart()
         }
+        // Let the selected row take over its prepared texture before the
+        // gesture clears the neighbor's identity.
+        if (transferringHdr)
+            resetViewerNavigation()
     }
 
     function applyPendingCommittedViewport() {
@@ -251,6 +258,8 @@ QtObject {
             viewer.pendingCommittedViewport = null
             return
         }
+        if (viewport.image.hdrPresentationPending)
+            return
         if (viewport.effectiveOriginalSize.width <= 1
                 || viewport.effectiveOriginalSize.height <= 1) {
             if (++viewer.pendingCommittedViewportAttempts < 40)

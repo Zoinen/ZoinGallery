@@ -2,8 +2,10 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import QtQuick.Effects
+import ZoinGallery.PixelGrid
 
 // Host-independent chrome backed by the same catalog, metadata and thumbnail
 // provider as the panel. The filmstrip virtualizes delegates rather than
@@ -15,6 +17,22 @@ Item {
     readonly property real rightChromeInset: width - filmstripPanel.x
     readonly property var session: viewer.session
     readonly property var images: session ? session.imageModel : null
+    readonly property string hdrDescription: {
+        switch (viewer.imageHdrFormat) {
+        case "iso-gain-map": return qsTr("ISO 21496-1 gain map")
+        case "apple-gain-map": return qsTr("Apple gain map")
+        case "pq": return qsTr("PQ (ST 2084)")
+        case "hlg": return qsTr("HLG")
+        case "linear": return qsTr("Linear floating-point")
+        case "raw-hdr": return qsTr("Camera RAW HDR")
+        case "extended-range": return qsTr("Extended range")
+        default: return ""
+        }
+    }
+    function snap(value) {
+        const dpr = Math.max(0.01, viewer.devicePixelRatio)
+        return Math.round(value * dpr) / dpr
+    }
     property var exif: []
     readonly property color background: Qt.hsla(viewer.theme.dialogBackground.hslHue,
             viewer.theme.dialogBackground.hslSaturation * 0.3,
@@ -75,17 +93,90 @@ Item {
     }
 
     Rectangle {
+        id: metadataPanel
         objectName: "galleryViewerExif"
         x: 12
         y: filenamePanel.y + filenamePanel.height + 12
         width: Math.min(220, osd.width * 0.35)
-        height: Math.min(metadata.contentHeight + 24, osd.height - y - 12)
+        height: Math.min(metadata.contentHeight + 24 + hdrRowHeight, osd.height - y - 12)
         color: osd.background
         radius: 8
+        readonly property real hdrRowHeight: hdrSection.visible ? hdrSection.height + osd.snap(12) : 0
+        Item {
+            id: hdrSection
+            x: osd.snap(12)
+            y: osd.snap(12)
+            width: osd.snap(Math.max(0, metadataPanel.width - 24))
+            height: osd.snap(hdrOutput.y + hdrOutput.implicitHeight)
+            visible: osd.hdrDescription !== ""
+
+            ControlsImpl.IconImage {
+                id: hdrIcon
+                objectName: "galleryViewerHdrIcon"
+                width: osd.snap(16)
+                height: width
+                y: osd.snap((hdrTitle.implicitHeight - height) / 2)
+                source: "../resources/ExifHdr.svg"
+                sourceSize: Qt.size(16, 16)
+                color: osd.viewer.theme.mutedText
+                fillMode: Image.PreserveAspectFit
+                Accessible.ignored: true
+                transform: Translate {
+                    x: hdrIcon.PixelGridAlignment.offsetX
+                    y: hdrIcon.PixelGridAlignment.offsetY
+                }
+            }
+            Text {
+                id: hdrTitle
+                objectName: "galleryViewerHdrTitle"
+                x: hdrIcon.width + osd.snap(7)
+                width: Math.max(0, hdrSection.width - x)
+                text: qsTr("HDR")
+                font.bold: true
+                color: osd.viewer.theme.mutedText
+                renderType: Text.NativeRendering
+                transform: Translate {
+                    x: hdrTitle.PixelGridAlignment.offsetX
+                    y: hdrTitle.PixelGridAlignment.offsetY
+                }
+            }
+            Text {
+                id: hdrText
+                objectName: "galleryViewerHdrFormat"
+                y: osd.snap(hdrTitle.implicitHeight + 2)
+                width: hdrSection.width
+                text: osd.hdrDescription
+                wrapMode: Text.Wrap
+                color: osd.viewer.theme.text
+                renderType: Text.NativeRendering
+                transform: Translate {
+                    x: hdrText.PixelGridAlignment.offsetX
+                    y: hdrText.PixelGridAlignment.offsetY
+                }
+            }
+            Text {
+                id: hdrOutput
+                objectName: "galleryViewerHdrOutput"
+                y: osd.snap(hdrText.y + hdrText.implicitHeight + 2)
+                width: hdrSection.width
+                text: osd.viewer.imageHdrActive
+                    ? qsTr("Display HDR · %1×").arg(osd.viewer.imageHdrHeadroom.toFixed(2))
+                    : osd.viewer.imageHdrEnabled ? qsTr("Display SDR")
+                    : qsTr("Display SDR · HDR off")
+                wrapMode: Text.Wrap
+                color: osd.viewer.theme.text
+                renderType: Text.NativeRendering
+                transform: Translate {
+                    x: hdrOutput.PixelGridAlignment.offsetX
+                    y: hdrOutput.PixelGridAlignment.offsetY
+                }
+            }
+        }
         Flickable {
             id: metadata
             anchors.fill: parent
             anchors.margins: 12
+            anchors.topMargin: 12 + metadataPanel.hdrRowHeight
             clip: true
             contentHeight: fields.height
             boundsBehavior: Flickable.StopAtBounds

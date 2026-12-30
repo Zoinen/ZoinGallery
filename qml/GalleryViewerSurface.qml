@@ -24,6 +24,18 @@ PixelGridScope {
     readonly property alias backgroundItem: background
     readonly property alias wheelArea: wheelInput
 
+    function hdrStillIndex(index) {
+        const session = viewportItem.hdrImageSession
+        if (index < 0 || !session || viewportItem.hdrImageRevision === ""
+                || root.viewer.sphericViewerMode
+                || typeof session.isImageAt !== "function" || !session.isImageAt(index)
+                || (typeof session.isVideoAt === "function" && session.isVideoAt(index))
+                || (typeof session.isVectorAt === "function" && session.isVectorAt(index))
+                || (typeof session.isPdfAt === "function" && session.isPdfAt(index)))
+            return -1
+        return index
+    }
+
     Rectangle {
         id: background
         objectName: "galleryViewerBackground"
@@ -47,9 +59,10 @@ PixelGridScope {
         objectName: "galleryViewerTransitionFrame"
         visible: !root.viewer.customContent
                  && root.viewer.viewerContentVisible
-                 && !(!root.viewer.pagePresentation.active
-                      && root.viewer.currentViewerRequestState === "failed"
-                      && root.viewer.currentSourceValue.toString() === "")
+                 && (viewportItem.hdrImageIndex >= 0
+                     || root.viewer.pagePresentation.active
+                     || root.viewer.currentViewerRequestState !== "failed"
+                     || root.viewer.currentSourceValue.toString() !== "")
         clip: true
         anchors.fill: parent
         opacity: root.viewer.transitionHasGeometry
@@ -57,10 +70,12 @@ PixelGridScope {
 
         Item {
             anchors.fill: parent
-            opacity: root.viewer.viewerNavigationCurrentOpacity
+            opacity: neighborImage.presentationPending
+                     ? 1 : root.viewer.viewerNavigationCurrentOpacity
             transform: Translate {
                 id: navigationTranslation
-                x: root.viewer.viewerNavigationCurrentOffsetX
+                x: neighborImage.presentationPending
+                   ? 0 : root.viewer.viewerNavigationCurrentOffsetX
             }
 
             FlickableZoomable {
@@ -108,6 +123,21 @@ PixelGridScope {
                         && !root.viewer.completingClose
                 visible: !root.viewer.customContent
                 videoMode: root.viewer.currentIsVideo
+                imageHdrEnabled: root.viewer.imageHdrEnabled
+                hdrImageSession: Qt.platform.os === "osx" && !root.viewer.customContent
+                                 ? root.viewer.session : null
+                hdrImageIndex: root.viewer.pagePresentation.active
+                               ? -1 : root.hdrStillIndex(root.viewer.presentedIndex)
+                hdrNeighborIndex: root.viewer.viewerNavigationActive && imageHdrEnabled
+                                  ? root.hdrStillIndex(root.viewer.viewerNavigationTargetIndex) : -1
+                hdrFitPrefetchRows: {
+                    if (!active || !imageHdrEnabled || !hdrImageSession)
+                        return []
+                    const rows = hdrImageSession.viewerFitPrefetchRows ?? []
+                    return rows.filter((row, position) => position > 0 && row !== root.viewer.presentedIndex
+                                       && row !== hdrNeighborIndex && root.hdrStillIndex(row) >= 0)
+                }
+                hdrImageRevision: hdrImageSession ? String(hdrImageSession.catalogRevision) : ""
                 videoFrameSource: videoPlaybackLoader.item
                     ? videoPlaybackLoader.item.presentedFrameSource : null
                 videoPosterImage: videoPlaybackLoader.item
@@ -243,14 +273,16 @@ PixelGridScope {
         }
 
         Item {
+            id: swipeNeighbor
+            readonly property var photo: viewportItem.image.hdrNeighbor
             anchors.fill: parent
             z: root.viewer.viewerNavigationDirection < 0 ? 1 : -1
             opacity: root.viewer.viewerNavigationTargetOpacity
             visible: opacity > 0
                      && root.viewer.viewerNavigationActive
                      && root.viewer.viewerNavigationTargetIndex !== -1
-                     && root.viewer.viewerNavigationTargetSource.toString()
-                        !== ""
+                     && !neighborImage.presentationPending
+                     && (photo || root.viewer.viewerNavigationTargetSource.toString() !== "")
                      && !(root.viewer.session
                           && typeof root.viewer.session.isVideoAt === "function"
                           && root.viewer.session.isVideoAt(
@@ -283,6 +315,8 @@ PixelGridScope {
                     rotation: viewportItem.rotationMode * 90
 
                     readonly property bool vectorNeighbor: root.viewer.session
+                        && root.viewer.viewerNavigationTargetIndex >= 0
+                        && typeof root.viewer.session.isVectorAt === "function"
                         && root.viewer.session.isVectorAt(root.viewer.viewerNavigationTargetIndex)
                     GalleryVectorImage {
                         anchors.fill: parent
@@ -294,6 +328,9 @@ PixelGridScope {
                     Image {
                         id: neighborImage
                         objectName: "galleryViewerNavigationNeighborImage"
+                        readonly property bool presentationPending: viewportItem.image.hdrNeighborPending
+                            || (viewportItem.hdrNeighborIndex >= 0 && viewportItem.image.hdrNeighborAwaited && !swipeNeighbor.photo
+                                && status !== Image.Ready)
                         anchors.fill: parent
                         source: parent.vectorNeighbor ? "" : root.viewer.viewerNavigationTargetSource
                         fillMode: Image.PreserveAspectFit
@@ -308,13 +345,21 @@ PixelGridScope {
                         visible: !parent.vectorNeighbor
                         anchors.fill: parent
 
-                        imageSource: neighborImage
+                        imageSource: neighborImage.presentationPending
+                                     ? null : (swipeNeighbor.photo ?? neighborImage)
+                        hdrStill: swipeNeighbor.photo !== null
+                        hdrStillHeadroom: Qt.vector2d(swipeNeighbor.photo?.displayHeadroom ?? 1,
+                                                     swipeNeighbor.photo?.contentHeadroom ?? 1)
+                        stillTextureSize: swipeNeighbor.photo?.textureSize ?? Qt.size(0, 0)
+                        nearestNeighbor: viewportItem.nearestNeighbor
+                        hardwareSampling: viewportItem.hardwareSampling
+                        pixelAligned: !viewportItem.image.moving
                         viewportSize: Qt.size(
                             width * root.viewer.devicePixelRatio,
                             height * root.viewer.devicePixelRatio)
                         showCheckerboard:
                             viewportItem.checkerboardEnabled
-                            && neighborImage.status === Image.Ready
+                            && (swipeNeighbor.photo || neighborImage.status === Image.Ready)
                         checkerboardSize:
                             4 * root.viewer.devicePixelRatio
                         borderRadius: 0
@@ -395,8 +440,11 @@ PixelGridScope {
                  && (root.viewer.currentIsVideo ? waitingForVideo
                      : root.viewer.pagePresentation.active
                        ? (!root.viewer.pagePresentation.hasFrame && root.viewer.pagePresentation.error === "")
-                       : (root.viewer.currentViewerRequestState === "pending"
-                        && root.viewer.currentSourceValue.toString() === ""))
+                       : (viewportItem.image.hdrPresentationPending
+                          ? !viewportItem.image.hdrSource && !viewportItem.imageTextureReady
+                          : (!viewportItem.image.hdrActive
+                             && root.viewer.currentViewerRequestState === "pending"
+                             && root.viewer.currentSourceValue.toString() === "")))
                  ? root.viewer.presentedEntryId : ""
         property bool showAfterGrace: false
         onWaitingEntryChanged: {
@@ -422,6 +470,8 @@ PixelGridScope {
         y: alignedPosition.y
         visible: !root.viewer.customContent && !root.viewer.currentIsVideo
                  && !root.viewer.pagePresentation.active
+                 && !viewportItem.image.hdrPresentationPending
+                 && !viewportItem.image.hdrActive
                  && root.viewer.session
                  && (root.viewer.presentedIndex < 0
                      || (root.viewer.currentViewerRequestState === "failed"

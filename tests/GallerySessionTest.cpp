@@ -3671,6 +3671,8 @@ private slots:
         const auto nativeFramesBeforeVideo = model->viewerNativeFrameCount();
         if (entryMode) session->requestPresentedViewerAt(12, 160, 120);
         else session->requestViewer(160, 120);
+        const QList<int> videoFitRows{12, 13, 11, 15, 9, 16, 8, 17, 7, 18, 6, 19, 5, 20, 4, 21, 3};
+        QCOMPARE(session->viewerFitPrefetchRows(), videoFitRows);
         QTRY_COMPARE_WITH_TIMEOUT(model->viewerFitFrameCount(), qsizetype(16), 5000);
         QCOMPARE(model->viewerNativeFrameCount(), nativeFramesBeforeVideo);
         QCOMPARE(session->currentIndex(), authorityRow);
@@ -3701,11 +3703,55 @@ private slots:
         auto *session = runtime->createExternalSession("fit-sixteen");
         QVERIFY(session->applyExternalCatalog(priorityCatalog(path, 25), 1));
         QVERIFY(session->applyExternalState("priority-12", 12, {}, 1));
+        QCOMPARE(session->viewerFitByteBudget(), options.viewerFitCacheByteBudget);
+        QCOMPARE(session->imageSourceRevisionAt(12), QString("v1"));
         session->setViewerOpen(true);
+        session->requestViewerAt(5, 160, 120);
+        QVERIFY(session->viewerFitPrefetchRows().isEmpty());
+        QSignalSpy planChanged(session, &ZoinGallery::GallerySession::viewerFitPrefetchRowsChanged);
         session->requestViewer(160, 120);
+        QCOMPARE(session->viewerFitPrefetchRows(), QList<int>{12});
         auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
         QVERIFY(model);
+        const QList<int> fitRows{12, 13, 11, 14, 10, 15, 9, 16, 8, 17, 7, 18, 6, 19, 5, 20};
+        QTRY_COMPARE_WITH_TIMEOUT(session->viewerFitPrefetchRows(), fitRows, 3000);
+        QVERIFY(planChanged.size() >= 2);
         QTRY_COMPARE_WITH_TIMEOUT(model->viewerFitFrameCount(), qsizetype(16), 3000);
+        session->requestViewerAt(24, 160, 120);
+        QCOMPARE(session->viewerFitPrefetchRows(), fitRows);
+        auto *decoder = runtime->findChild<DecodeManager *>();
+        QVERIFY(decoder);
+        decoder->setImageCacheMode(CacheUsageMode::OnlyCache);
+        QCOMPARE(session->viewerFitPrefetchRows(), QList<int>{12});
+        decoder->setImageCacheMode(CacheUsageMode::Off);
+        QCOMPARE(session->viewerFitPrefetchRows(), fitRows);
+        session->requestPresentedViewerAt(23, 160, 120);
+        QCOMPARE(session->currentIndex(), 12);
+        QCOMPARE(session->viewerFitPrefetchRows().value(0), 23);
+        session->setViewerOpen(false);
+        QVERIFY(session->viewerFitPrefetchRows().isEmpty());
+        runtime->shutdown();
+    }
+
+    void zeroFitBudgetPublishesOnlyTheSelectedRow() {
+        QTemporaryDir directory;
+        const QString path = directory.filePath("image.png");
+        QImage image(32, 32, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(path));
+        QQmlEngine engine;
+        ZoinGallery::RuntimeOptions options;
+        options.viewerFitCacheByteBudget = 0;
+        options.imageSourceProvider = QSharedPointer<PriorityTestProvider>::create(path, false);
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+        auto *session = runtime->createExternalSession("fit-zero-budget");
+        QVERIFY(session->applyExternalCatalog(priorityCatalog(path, 5), 1));
+        QVERIFY(session->applyExternalState("priority-2", 2, {}, 1));
+        session->setViewerOpen(true);
+        session->requestViewer(16, 16);
+        QTRY_COMPARE(session->viewerRequestStateAt(2), QString("ready"));
+        QCOMPARE(session->viewerFitByteBudget(), qint64(0));
+        QCOMPARE(session->viewerFitPrefetchRows(), QList<int>{2});
         runtime->shutdown();
     }
 
@@ -5217,6 +5263,14 @@ private slots:
         session->setCurrentIndex(centerViewRow);
         session->setViewerOpen(true);
         session->requestViewer(320, 240);
+
+        QList<int> fitRows{centerViewRow};
+        for (const auto &sourceRow : orderedRows) {
+            const int row = gallery->mapFromSourceRow(sourceRow.toInt());
+            if (row != centerViewRow) fitRows.append(row);
+        }
+        QCOMPARE(session->viewerFitPrefetchRows(), fitRows);
+        QCOMPARE(session->viewerFitByteBudget(), options.viewerFitCacheByteBudget);
 
         const auto preparedFitSourceRows = [&] {
             QSet<int> result;
@@ -7808,6 +7862,8 @@ private slots:
                 QStringLiteral("image://zoingallery-thumbnails/")),
             5000);
         const QString firstViewerUrl = session->viewerSource().toString();
+        QCOMPARE(session->viewerFitPrefetchRows(), QList<int>{1});
+        const QString firstSourceRevision = session->imageSourceRevisionAt(1);
         QSignalSpy sourceChanges(
             session, &ZoinGallery::GallerySession::viewerSourceChanged);
 
@@ -7822,6 +7878,8 @@ private slots:
         // replace the open viewer frame.
         QVERIFY(session->applyExternalCatalog({imageEntry, textEntry}, 2));
         QCOMPARE(session->currentIndex(), 0);
+        QCOMPARE(session->viewerFitPrefetchRows(), QList<int>{0});
+        QCOMPARE(session->imageSourceRevisionAt(0), firstSourceRevision);
         QCOMPARE(session->cursorEntryId(), QStringLiteral("image"));
         QVERIFY(session->viewerOpen());
         QCOMPARE(session->viewerSource().toString(), firstViewerUrl);
@@ -7858,6 +7916,7 @@ private slots:
         // republish a version-namespaced replacement for the active viewer.
         imageEntry.insert(QStringLiteral("mtimeNs"), version + 1);
         QVERIFY(session->applyExternalCatalog({imageEntry, textEntry}, 4));
+        QVERIFY(session->imageSourceRevisionAt(0) != firstSourceRevision);
         QVERIFY(session->viewerOpen());
         QTRY_VERIFY_WITH_TIMEOUT(
             session->viewerSource().toString().startsWith(

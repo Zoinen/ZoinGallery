@@ -33,6 +33,8 @@ private slots:
     void hdrOutputPreservesAbsoluteLuminance();
     void macEdrOutputSwitchesInPlace_data();
     void macEdrOutputSwitchesInPlace();
+    void macHdrStillPreservesHighlights();
+    void macHdrExportsPreserveHighlights();
     void macFileMatchesAVPlayer();
     void macVideoSampleMetadata();
     void macVideoPresentationDeadlines();
@@ -1547,6 +1549,40 @@ void ViewerResampleGpuTest::macVideoSampleMetadata()
 #ifdef Q_OS_MACOS
     extern void checkMacVideoSamples(const QString &);
     checkMacVideoSamples(QFINDTESTDATA("data/hdr10-metadata.mkv"));
+#else
+    QSKIP("Requires macOS");
+#endif
+}
+
+void ViewerResampleGpuTest::macHdrStillPreservesHighlights()
+{
+#ifdef Q_OS_MACOS
+    if (!qEnvironmentVariableIntValue("ZOIN_TEST_NATIVE_RENDERER"))
+        QSKIP("Requires a Cocoa window on an HDR display");
+    extern void checkMacHdrStillPresentation(const QStringList &, const QString &);
+    checkMacHdrStillPresentation({
+        QFINDTESTDATA("data/still-hdr-gainmap.jpg"),
+        QFINDTESTDATA("data/still-hdr-gainmap.heic"),
+        QFINDTESTDATA("data/still-hdr-pq.heic"),
+        QFINDTESTDATA("data/still-hdr-pq.png"),
+        QFINDTESTDATA("data/still-hdr-hlg.png"),
+        QFINDTESTDATA("data/still-hdr-pq.avif"),
+        QFINDTESTDATA("data/still-hdr-gainmap.tif"),
+        QFINDTESTDATA("data/still-hdr-float.exr")
+    }, QFINDTESTDATA("data/still-sdr.jpg"));
+#else
+    QSKIP("Requires macOS");
+#endif
+}
+
+void ViewerResampleGpuTest::macHdrExportsPreserveHighlights()
+{
+#ifdef Q_OS_MACOS
+    const auto directory = qEnvironmentVariable("ZOIN_HDR_EXPORT_DIR");
+    if (directory.isEmpty() || !qEnvironmentVariableIntValue("ZOIN_TEST_NATIVE_RENDERER"))
+        QSKIP("Set ZOIN_HDR_EXPORT_DIR and use a Cocoa window on an HDR display");
+    extern void checkMacHdrExportPresentation(const QString &);
+    checkMacHdrExportPresentation(directory);
 #else
     QSKIP("Requires macOS");
 #endif

@@ -1,15 +1,18 @@
 #include "JpegDecoder.h"
+#include "JpegGainMap.h"
 #include "DisplayColorSpace.h"
 #include "ThumbnailPixelFormat.h"
 
 #include <QFile>
 #include <QDebug>
 #include <QColorSpace>
+#include <QtEndian>
 
 #include <iostream>
 #include "TinyEXIF.h"
 #include <csetjmp>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <jpeglib.h>
 #include <turbojpeg.h>
@@ -17,6 +20,42 @@
 REGISTER_DECODER_DEFINITION(JpegDecoder)
 
 static const QStringList JpegExtensions = {"jpg", "jpeg", "jpe", "jfif"};
+
+bool ZoinGallery::jpegHasIsoGainMap(const QString &path)
+{
+    static constexpr char identifier[] = "urn:iso:std:iso:ts:21496:-1";
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.read(2) != QByteArray::fromHex("ffd8"))
+        return false;
+
+    // The primary image declares ISO 21496-1 in its APP2 header. There is
+    // no need to read either the base image or the compressed gain map.
+    while (!file.atEnd()) {
+        char marker = 0;
+        if (!file.getChar(&marker) || uchar(marker) != 0xff)
+            return false;
+        do {
+            if (!file.getChar(&marker))
+                return false;
+        } while (uchar(marker) == 0xff);
+        if (uchar(marker) == 0xda || uchar(marker) == 0xd9)
+            return false;
+
+        uchar lengthBytes[2];
+        if (file.read(reinterpret_cast<char *>(lengthBytes), sizeof(lengthBytes)) != sizeof(lengthBytes))
+            return false;
+        const int length = qFromBigEndian<quint16>(lengthBytes);
+        if (length < 2 || length - 2 > file.size() - file.pos())
+            return false;
+        const auto next = file.pos() + length - 2;
+        if (uchar(marker) == 0xe2 && length >= 2 + int(sizeof(identifier))
+            && file.read(sizeof(identifier)) == QByteArrayView(identifier, sizeof(identifier)))
+            return true;
+        if (!file.seek(next))
+            return false;
+    }
+    return false;
+}
 
 struct JpegIccErrorManager {
     jpeg_error_mgr pub;
@@ -58,6 +97,7 @@ static QByteArray readJpegIccProfile(const QByteArray &data) {
     if (jpeg_read_icc_profile(&cinfo, &iccData, &iccDataSize) && iccData && iccDataSize) {
         profile = QByteArray(reinterpret_cast<const char *>(iccData), static_cast<qsizetype>(iccDataSize));
     }
+    std::free(iccData);
 
     jpeg_destroy_decompress(&cinfo);
     return profile;

@@ -85,6 +85,7 @@ signals:
     void viewerSourceChanged();
     void viewerSourceAtChanged(int viewIndex);
     void viewerRequestStateAtChanged(int viewIndex);
+    void viewerFitPlanned(const QList<int> &rows);
 
 private:
     ImageFile *itemAt(int viewIndex) const;

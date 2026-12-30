@@ -5,6 +5,11 @@
 #include <QBuffer>
 #include <QImageReader>
 
+#if defined(ZOIN_ENABLE_PSD)
+#include <QtPlugin>
+Q_IMPORT_PLUGIN(PSDPlugin)
+#endif
+
 REGISTER_DECODER_DEFINITION(QtDecoder)
 
 // ICO and CUR store alternate sizes of one image, often smallest first.
@@ -79,10 +84,12 @@ bool QtDecoder::readMetadata(ImageInfo& result) {
         }
     }
     QImageReader reader(result.path);
+    if (!reader.canRead())
+        return false;
     selectLargestIconFrame(reader);
     ExifOrientation orientation = mapQtTransformationToExifOrientation(reader.transformation());
     result.imageSize = rotateToOrientation(reader.size(), orientation);
-    return reader.canRead();
+    return true;
 }
 
 QStringList QtDecoder::supportedFormats() {

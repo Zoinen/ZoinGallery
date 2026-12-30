@@ -47,6 +47,8 @@ class ViewerResampleEffect : public QQuickItem
     Q_PROPERTY(bool requestLinearVideoCache READ requestLinearVideoCache
                WRITE setRequestLinearVideoCache NOTIFY requestLinearVideoCacheChanged)
     Q_PROPERTY(bool referenceSampling READ referenceSampling CONSTANT)
+    Q_PROPERTY(QVector2D hdrStillHeadroom READ hdrStillHeadroom WRITE setHdrStillHeadroom NOTIFY hdrStillHeadroomChanged)
+    Q_PROPERTY(bool hdrStill READ hdrStill WRITE setHdrStill NOTIFY hdrStillChanged)
     Q_PROPERTY(bool hdrOutput READ hdrOutput WRITE setHdrOutput NOTIFY hdrOutputChanged)
 
 public:
@@ -90,6 +92,10 @@ public:
     bool requestLinearVideoCache() const { return m_requestLinearVideoCache; }
     void setRequestLinearVideoCache(bool requested);
     bool referenceSampling() const { return m_referenceSampling; }
+    QVector2D hdrStillHeadroom() const { return m_hdrStillHeadroom; }
+    void setHdrStillHeadroom(QVector2D headroom);
+    bool hdrStill() const { return m_hdrStill; }
+    void setHdrStill(bool enabled);
     bool hdrOutput() const { return m_hdrOutput; }
     void setHdrOutput(bool enabled);
     Q_INVOKABLE bool windowProjectionMatches(qreal dpr) const;
@@ -113,6 +119,8 @@ signals:
     void linearVideoCacheSupportedChanged();
     void requestLinearVideoCacheChanged();
     void hdrOutputChanged();
+    void hdrStillChanged();
+    void hdrStillHeadroomChanged();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
@@ -141,6 +149,8 @@ private:
     QSize m_linearVideoCacheSize;
     bool m_requestLinearVideoCache = false;
     bool m_referenceSampling = false;
+    QVector2D m_hdrStillHeadroom{16.f, 16.f};
+    bool m_hdrStill = false;
     bool m_hdrOutput = false;
     bool m_disableLinearVideoCache = false;
 #ifdef ZOIN_ENABLE_VIDEO_PLAYBACK

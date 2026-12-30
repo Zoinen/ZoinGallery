@@ -64,6 +64,7 @@ public:
         _io.read = read;
         _io.data = this;
         _decoder->maxThreads = 2;
+        _decoder->imageSizeLimit = MaximumPageSourcePixels;
         _decoder->ignoreExif = AVIF_TRUE;
         _decoder->ignoreXMP = AVIF_TRUE;
         avifDecoderSetIO(_decoder.get(), &_io);
@@ -72,6 +73,7 @@ public:
     }
 
     int pageCount() const override { return _count; }
+    bool hasStillGainMap() const { return _count == 1 && _decoder->image->gainMap; }
     bool animated() const override { return _count > 1; }
     int repeats() const override
     {
@@ -95,12 +97,12 @@ public:
         if (index < 0 || index >= _count)
             return {{}, {}, 0, PageError::EndOfSequence};
         const QSize declaredSize(int(_decoder->image->width), int(_decoder->image->height));
-        if (!validPageRaster(declaredSize) || canceled()
+        if (!validPageSourceRaster(declaredSize) || canceled()
             || avifDecoderNthImage(_decoder.get(), uint32_t(index)) != AVIF_RESULT_OK || canceled())
             return {{}, {}, 0, PageError::CannotRead};
         const avifImage &image = *_decoder->image;
         const QSize native(int(image.width), int(image.height));
-        if (!validPageRaster(native))
+        if (!validPageSourceRaster(native))
             return {{}, {}, 0, PageError::CannotRead};
         QImage raster(native, QImage::Format_RGBA8888);
         if (raster.isNull())
@@ -155,6 +157,11 @@ private:
 std::unique_ptr<PagedImageDocument> openAvifPages(const QString &path)
 {
     return std::make_unique<AvifPages>(path);
+}
+
+bool avifHasIsoGainMap(const QString &path)
+{
+    return AvifPages(path).hasStillGainMap();
 }
 
 } // namespace ZoinGallery

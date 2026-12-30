@@ -276,6 +276,7 @@ void ExternalCatalogModel::requestViewer(
     }
     if (!videoAnchor && viewerDecodeFailedAt(row)) {
         setViewerRequestState({row}, QStringLiteral("failed"));
+        emit viewerFitPlanned({});
         return;
     }
     const int prefetchCount = nativeRequest ? 5
@@ -411,6 +412,7 @@ void ExternalCatalogModel::clearViewer() {
     _decodeManager->setInteractiveSource(_sessionId, {});
     _viewerViewportSize = {};
     _viewerPlans.clear();
+    emit viewerFitPlanned({});
     clearViewerRequestStates();
     if (hadViewer) {
         notifyViewerImageUrlChanged();

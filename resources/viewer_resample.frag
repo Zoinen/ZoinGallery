@@ -29,6 +29,10 @@ layout(std140, binding = 0) uniform buf {
     vec2 itemSize;
     vec4 framebufferRect;
     float framebufferYDirection;
+#ifdef ZOIN_HDR_STILL
+    vec4 displayTransfer[257];
+    vec2 hdrHeadroom;
+#endif
 #ifdef ZOIN_VIDEO_SHADER
     float videoMasteringWhite;
     float videoMaxLum;
@@ -370,7 +374,7 @@ vec4 linearSample(ivec2 pixel)
         return texelFetch(linearVideoSource, pixel, 0);
 #endif
     vec4 color = sourceTexel(pixel);
-#ifdef ZOIN_HDR_VIDEO_OUTPUT
+#if defined(ZOIN_HDR_VIDEO_OUTPUT) || defined(ZOIN_HDR_STILL)
     return color;
 #else
     if (color.a <= 0.0)
@@ -439,7 +443,7 @@ vec4 magnify(vec2 position, vec2 size)
 
 vec4 encodeFilteredColor(vec4 color, vec2 outputPosition)
 {
-#ifdef ZOIN_HDR_VIDEO_OUTPUT
+#if defined(ZOIN_HDR_VIDEO_OUTPUT) || defined(ZOIN_HDR_STILL)
     return vec4(color.rgb, clamp(color.a, 0.0, 1.0));
 #else
     // Negative cubic lobes must not escape the premultiplied RGBA domain.
@@ -561,6 +565,31 @@ void main()
         ? (floor(qt_TexCoord0 * ubuf.viewportSize) + 0.5) / ubuf.viewportSize
         : qt_TexCoord0;
     vec4 color = resample(uv);
+#ifdef ZOIN_HDR_STILL
+    if (!ubuf.intermediate && color.a > 0.0) {
+        vec3 rgb = color.rgb / color.a;
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        float displayPeak = max(ubuf.hdrHeadroom.x, 1.0001);
+        if (peak > 1.0) {
+            // Keep reference white and midtones fixed. Map the source peak
+            // to the available range with a smooth shoulder above white.
+            float sourcePeak = max(ubuf.hdrHeadroom.y, peak);
+            float excess = peak - 1.0;
+            float compression = max(0.0, 1.0 / (displayPeak - 1.0)
+                                          - 1.0 / (sourcePeak - 1.0));
+            rgb *= (1.0 + excess / (1.0 + excess * compression)) / peak;
+        }
+        for (int channel = 0; channel < 3; ++channel) {
+            float value = min(abs(rgb[channel]), 16.0);
+            float index = value <= 1.0 ? sqrt(value) * 128.0 : 128.0 + 32.0 * log2(value);
+            int low = int(index);
+            float encoded = mix(ubuf.displayTransfer[low][channel],
+                                ubuf.displayTransfer[min(low + 1, 256)][channel], fract(index));
+            rgb[channel] = sign(rgb[channel]) * encoded;
+        }
+        color.rgb = rgb * color.a;
+    }
+#endif
     vec2 position = uv * ubuf.viewportSize;
     if (ubuf.showCheckerboard) {
         vec2 cell = floor((position + ubuf.checkerboardOffset)

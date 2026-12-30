@@ -314,6 +314,7 @@ void LocalFilesystemSource::requestViewer(
     int viewIndex, const QSize &size) {
     const int sourceIndex = sourceIndexAt(viewIndex);
     if (_shutdown || sourceIndex < 0) {
+        emit viewerFitPlanned({});
         return;
     }
     _viewerViewportSize = size;
@@ -326,10 +327,17 @@ void LocalFilesystemSource::requestViewer(
         _viewerSourceLevel = immediateSources.constLast().second;
         emit viewerSourceChanged();
     }
-    _fileListModel->requestViewerInOrder(
-        sourceIndex,
-        _galleryViewModel->viewerPrefetchSourceRows(viewIndex),
-        size.width(), size.height());
+    const QVariantList orderedRows = _galleryViewModel->viewerPrefetchSourceRows(viewIndex);
+    _fileListModel->requestViewerInOrder(sourceIndex, orderedRows, size.width(), size.height());
+    QList<int> fitRows;
+    if (!size.isEmpty() && (isImageAt(viewIndex) || isVideoAt(viewIndex))) {
+        fitRows.append(viewIndex);
+        for (const QVariant &candidate : orderedRows) {
+            const int row = _galleryViewModel->mapFromSourceRow(candidate.toInt());
+            if (row >= 0 && row != viewIndex) fitRows.append(row);
+        }
+    }
+    emit viewerFitPlanned(fitRows);
 }
 
 void LocalFilesystemSource::requestViewerAt(
@@ -359,6 +367,7 @@ void LocalFilesystemSource::clearViewer() {
         emit viewerSourceChanged();
     }
     _viewerViewportSize = {};
+    emit viewerFitPlanned({});
 }
 
 QUrl LocalFilesystemSource::viewerSource() const {

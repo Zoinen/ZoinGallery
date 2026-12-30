@@ -1,4 +1,11 @@
 #include "MacVideoEdr.h"
+#include "MacHdrImage.h"
+#include "MacHdrWindowCapture.h"
+#include "ViewerResampleEffect.h"
+#import <QuartzCore/CAMetalLayer.h>
+#include <rhi/qrhi.h>
+#include <ZoinGallery/GalleryRuntime.h>
+#include <ZoinGallery/GallerySession.h>
 #include "MacVideoSample.h"
 #include <QAbstractVideoBuffer>
 #include <QMediaPlayer>
@@ -11,10 +18,12 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
-#import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -101,49 +110,237 @@ QCFType<CMSampleBufferRef> referenceSample(QSize size, bool pq)
     return sample;
 }
 
-QImage capture(CGWindowID number, QSize size, const QString &tiffPath = {}) API_AVAILABLE(macos(15.0))
-{
-    struct Result { QSemaphore done; QCFType<CGImageRef> image; };
-    auto result = std::make_shared<Result>();
-    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO completionHandler:^(SCShareableContent *content, NSError *) {
-        for (SCWindow *w in content.windows) {
-            if (w.windowID != number) continue;
-            auto filter = [[[SCContentFilter alloc] initWithDesktopIndependentWindow:w] autorelease];
-            auto config = [SCStreamConfiguration streamConfigurationWithPreset:SCStreamConfigurationPresetCaptureHDRScreenshotCanonicalDisplay];
-            config.ignoreShadowsSingleWindow = YES;
-            config.showsCursor = NO;
-            config.width = size.width();
-            config.height = size.height();
-            [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *) {
-                if (image) result->image = CGImageRetain(image);
-                result->done.release();
-            }];
-            return;
-        }
-        result->done.release();
-    }];
-    if (!QTest::qWaitFor([&]{ return result->done.available(); }, 5000) || !result->image) return {};
-    result->done.acquire();
-    QImage image(size, QImage::Format_RGBA32FPx4_Premultiplied);
-    QCFType<CGColorSpaceRef> linear = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
-    QCFType<CGContextRef> context = CGBitmapContextCreate(image.bits(), size.width(), size.height(), 32,
-        image.bytesPerLine(), linear, kCGBitmapFloatComponents | kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedLast);
-    if (!context) return {};
-    // Overwrite the float bitmap. Source-over can blend uninitialized NaNs
-    // from the destination into otherwise finite screenshot channels.
-    CGContextSetBlendMode(context, kCGBlendModeCopy);
-    CGContextDrawImage(context, CGRectMake(0,0,size.width(),size.height()), result->image);
-    if (!tiffPath.isEmpty()) {
-        QCFType<CGImageRef> floatImage = CGBitmapContextCreateImage(context);
-        QCFType<CGImageDestinationRef> dest = CGImageDestinationCreateWithURL(
-            (CFURLRef)[NSURL fileURLWithPath:tiffPath.toNSString()], CFSTR("public.tiff"), 1, nullptr);
-        if (!dest) return {};
-        CGImageDestinationAddImage(dest, floatImage, nullptr);
-        if (!CGImageDestinationFinalize(dest)) return {};
+
+class StillFixtureLease final : public ZoinGallery::ImageSourceLease {
+public:
+    explicit StillFixtureLease(QString path) : m_path(std::move(path)) {}
+    QString localPath() const override { return m_path; }
+private:
+    QString m_path;
+};
+
+class StillFixtureProvider final : public ZoinGallery::ImageSourceProvider {
+public:
+    explicit StillFixtureProvider(QString path) : m_path(std::move(path)) {}
+    ZoinGallery::ImageSourceReadResult readRange(const ZoinGallery::ImageSourceDescriptor &,
+        qint64, qint64, const QSharedPointer<ZoinGallery::ImageSourceCancellation> &) override
+    {
+        return {};
     }
-    return image;
-}
+    QSharedPointer<ZoinGallery::ImageSourceLease> materialize(
+        const ZoinGallery::ImageSourceDescriptor &source,
+        const QSharedPointer<ZoinGallery::ImageSourceCancellation> &) override
+    {
+        if (source.resourceId != QStringLiteral("photo"))
+            return {};
+        return QSharedPointer<StillFixtureLease>::create(m_path);
+    }
+private:
+    QString m_path;
+};
 } // namespace
+
+namespace {
+class PhotoTestItem final : public QQuickItem
+{
+public:
+    explicit PhotoTestItem(QQuickItem *parent) : QQuickItem(parent), photo(this), effect(this)
+    {
+        effect.setHdrStill(true);
+        connect(&photo, &ZoinGallery::MacHdrImage::activeChanged, this, [this] {
+            effect.setSource(photo.active() ? &photo : nullptr);
+        });
+        auto updateHeadroom = [this] { setDisplayHeadroom(photo.displayHeadroom()); };
+        connect(&photo, &ZoinGallery::MacHdrImage::displayHeadroomChanged, this, updateHeadroom);
+        connect(&photo, &ZoinGallery::MacHdrImage::hdrFormatChanged, this, updateHeadroom);
+        connect(this, &QQuickItem::widthChanged, this, [this] { updateGeometry(); });
+        connect(this, &QQuickItem::heightChanged, this, [this] { updateGeometry(); });
+    }
+
+    void setDisplayHeadroom(float value)
+    {
+        effect.setHdrStillHeadroom({value, float(photo.contentHeadroom())});
+    }
+
+    ZoinGallery::MacHdrImage photo;
+
+private:
+    void updateGeometry()
+    {
+        photo.setSize(size());
+        effect.setSize(size());
+        effect.setViewportSize(size() * window()->effectiveDevicePixelRatio());
+    }
+
+    ViewerResampleEffect effect;
+};
+} // namespace
+
+void checkMacHdrStillPresentation(const QStringList &hdrFiles, const QString &sdrFile)
+{
+    if (@available(macOS 15.0, *)) {
+        if (!CGPreflightScreenCaptureAccess()) QSKIP("Requires screen capture permission");
+        QQuickWindow window;
+        window.setFlags(Qt::FramelessWindowHint | Qt::Window);
+        window.setColor(QColor("#242424"));
+        window.resize(660, 440);
+        window.show();
+        QTRY_VERIFY(window.isExposed());
+        auto *view = reinterpret_cast<NSView *>(window.winId());
+        if (view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1.01)
+            QSKIP("Requires a display with HDR headroom");
+        const auto metalLayer = [&window] {
+            const auto proxy = QRhi::updateSwapChainProxyData(QRhi::Metal, &window);
+            return static_cast<CAMetalLayer *>(proxy.reserved[0]);
+        };
+        auto *const originalLayer = metalLayer();
+        QVERIFY(originalLayer);
+        const auto originalFormat = originalLayer.pixelFormat;
+        const auto captureWindow = [&] {
+            return captureMacHdrWindow(view.window.windowNumber, window.size() * window.devicePixelRatio());
+        };
+        const auto initialFrame = captureWindow();
+        QVERIFY(!initialFrame.isNull());
+        const auto background = initialFrame.pixelColor(8, 8);
+        PhotoTestItem item(window.contentItem());
+        auto &photo = item.photo;
+        for (const auto &path : hdrFiles) {
+            QVERIFY(!path.isEmpty());
+            item.setSize(QSizeF(300, 200));
+            item.setPosition(QPointF(180, 120));
+            photo.setPath(path);
+            QVERIFY(!photo.active());
+            QTRY_VERIFY_WITH_TIMEOUT(photo.active(), 5000);
+            QCOMPARE(metalLayer(), originalLayer);
+            QCOMPARE(originalLayer.pixelFormat, MTLPixelFormatRGBA16Float);
+            QVERIFY(originalLayer.wantsExtendedDynamicRangeContent);
+            // Core Animation ramps the display's current EDR headroom after
+            // attaching an HDR layer. Compare settled sizes under the same policy.
+            QTest::qWait(2500);
+            float fitWhite = 0;
+            for (qreal scale : {1.0, 1.5, 3.0}) {
+                item.setScale(scale);
+                window.requestUpdate();
+                QTest::qWait(110);
+                const auto frame = captureMacHdrWindow(view.window.windowNumber,
+                    window.size() * window.devicePixelRatio());
+                QVERIFY(!frame.isNull());
+                const auto margin = frame.pixelColor(8, 8);
+                if (scale == 1.0) {
+                    QVERIFY(qAbs(margin.redF() - background.redF()) < .003);
+                    QVERIFY(qAbs(margin.greenF() - background.greenF()) < .003);
+                    QVERIFY(qAbs(margin.blueF() - background.blueF()) < .003);
+                    QCOMPARE(frame.pixelColor(0, frame.height() - 1).alphaF(), 1.f);
+                }
+                const auto *row = reinterpret_cast<const QRgbaFloat32 *>(
+                    frame.constScanLine(frame.height() / 2));
+                const auto white = row[frame.width() / 2].red();
+                qInfo() << QFileInfo(path).fileName() << "scale" << scale << "highlight" << white;
+                QVERIFY2(white > 1.10f, "Highlight clipped at SDR white");
+                if (scale == 1.0)
+                    fitWhite = white;
+                QVERIFY2(qAbs(white - fitWhite) < fitWhite * .03f,
+                         "Zoom changed highlight luminance");
+            }
+            QCOMPARE(metalLayer(), originalLayer);
+            item.setScale(1);
+            if (path == hdrFiles.first() && photo.displayHeadroom() > 2) {
+                const QSignalSpy textureChanges(&photo, &ZoinGallery::MacHdrImage::textureSizeChanged);
+                for (const float limit : {1.25f, 1.75f}) {
+                    item.setDisplayHeadroom(limit);
+                    QTest::qWait(110);
+                    const auto frame = captureWindow();
+                    QVERIFY(!frame.isNull());
+                    const auto center = frame.pixelColor(frame.width() / 2, frame.height() / 2);
+                    QVERIFY2(qAbs(center.redF() - limit) < .06f,
+                             qPrintable(QString("Expected %1, captured %2").arg(limit).arg(center.redF())));
+                    const auto margin = frame.pixelColor(8, 8);
+                    QVERIFY(qAbs(margin.redF() - background.redF()) < .003);
+                }
+                QCOMPARE(textureChanges.count(), 0);
+                item.setDisplayHeadroom(photo.displayHeadroom());
+            }
+        }
+        QVERIFY(!sdrFile.isEmpty());
+        photo.setPath(sdrFile);
+        QTest::qWait(200);
+        QVERIFY(!photo.active());
+        QCOMPARE(metalLayer(), originalLayer);
+        QCOMPARE(originalLayer.pixelFormat, MTLPixelFormatRGBA16Float);
+        photo.setViewing(false);
+        QTRY_COMPARE(originalLayer.pixelFormat, originalFormat);
+        QVERIFY(!originalLayer.wantsExtendedDynamicRangeContent);
+        QTRY_VERIFY(!captureWindow().isNull());
+        photo.setViewing(true);
+
+        QQmlEngine engine;
+        ZoinGallery::RuntimeOptions options;
+        options.imageSourceProvider = QSharedPointer<StillFixtureProvider>::create(hdrFiles.first());
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+        QVERIFY(runtime);
+        auto *session = runtime->createExternalSession(QStringLiteral("hdr-source-test"));
+        QVERIFY(session);
+        QVERIFY(session->applyExternalCatalog({QVariantMap{
+            {"entryId", "photo"}, {"index", 0}, {"name", "photo.jpg"},
+            {"isImage", true}, {"isDir", false}, {"resourceId", "photo"},
+            {"sourceKey", "fixture/remote-photo"}, {"contentVersion", "1"},
+            {"storageClass", "remote"}, {"accessProfile", "materializeOnce"},
+            {"mimeType", "image/jpeg"}, {"size", QFileInfo(hdrFiles.first()).size()}
+        }}, 1));
+        QVERIFY(session->localPathAt(0).isEmpty());
+        photo.setGalleryEntry(session, 0, QStringLiteral("1"));
+        QTRY_VERIFY_WITH_TIMEOUT(photo.active(), 3000);
+        photo.setGalleryEntry(nullptr, -1, {});
+        QVERIFY(!photo.active());
+        runtime->shutdown();
+    } else {
+        QSKIP("HDR screen capture requires macOS 15");
+    }
+}
+
+void checkMacHdrExportPresentation(const QString &directoryPath)
+{
+    if (!CGPreflightScreenCaptureAccess())
+        QSKIP("Requires screen capture permission");
+    QQuickWindow window;
+    window.setFlags(Qt::FramelessWindowHint | Qt::Window);
+    window.setColor(Qt::black);
+    window.resize(780, 520);
+    window.show();
+    QTRY_VERIFY(window.isExposed());
+    auto *view = reinterpret_cast<NSView *>(window.winId());
+    if (view.window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1.01)
+        QSKIP("Requires a display with HDR headroom");
+
+    const QDir directory(directoryPath);
+    const auto files = directory.entryList({"*.avif", "*.dng", "*.jpg", "*.png", "*.psd", "*.tif"},
+                                           QDir::Files);
+    QVERIFY(files.size() >= 7);
+    PhotoTestItem item(window.contentItem());
+    auto &photo = item.photo;
+    item.setSize(window.size());
+    for (const auto &file : files) {
+        QElapsedTimer timer;
+        timer.start();
+        photo.setPath(directory.filePath(file));
+        QTRY_VERIFY2_WITH_TIMEOUT(photo.active(), qPrintable(file), 12000);
+        const auto activeMs = timer.elapsed();
+        QCOMPARE(photo.pixelSize(), QSize(7952, 5304));
+        QTest::qWait(800);
+        QImage frame = captureMacHdrWindow(view.window.windowNumber,
+            window.size() * window.devicePixelRatio());
+        QVERIFY2(!frame.isNull(), qPrintable(file));
+        float peak = 0;
+        for (int y = 0; y < frame.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgbaFloat32 *>(frame.constScanLine(y));
+            for (int x = 0; x < frame.width(); ++x)
+                peak = std::max({peak, row[x].red(), row[x].green(), row[x].blue()});
+        }
+        qInfo() << file << photo.hdrFormat() << "ready after" << activeMs << "ms, EDR peak" << peak;
+        QVERIFY2(peak > 1.1f, qPrintable(file));
+        photo.setPath({});
+    }
+}
 
 void checkMacVideoPresentation(QVideoFrameFormat::ColorTransfer transfer)
 {
@@ -213,7 +410,7 @@ void checkMacVideoPresentation(QVideoFrameFormat::ColorTransfer transfer)
         QTest::qWait(250);
         if (@available(macOS 15, *)) {
             if (CGPreflightScreenCaptureAccess()) {
-                const auto image = capture(CGWindowID(view.window.windowNumber), window.size());
+                const auto image = captureMacHdrWindow(CGWindowID(view.window.windowNumber), window.size());
                 QVERIFY(!image.isNull());
                 const int y = 24+width/4;
                 std::array<float,8> bands{};
@@ -372,7 +569,7 @@ static void compareFile()
         QSKIP("The display has no current EDR headroom");
     QTest::qWait(450);
     const qreal dpr = window.devicePixelRatio();
-    const auto image = capture(CGWindowID(view.window.windowNumber), window.size() * dpr,
+    const auto image = captureMacHdrWindow(CGWindowID(view.window.windowNumber), window.size() * dpr,
                                qEnvironmentVariable("ZOIN_VIDEO_APPLE_CAPTURE"));
     QVERIFY(!image.isNull());
     auto tileRect = [&](int column) {

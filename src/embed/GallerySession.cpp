@@ -1,6 +1,7 @@
 #include <ZoinGallery/GallerySession.h>
 #include <ZoinGallery/MediaTimingTrace.h>
 
+#include "DecodeManager.h"
 #include "ExternalCatalogModel.h"
 #include "FileListModel.h"
 #include "GalleryPageController.h"
@@ -33,6 +34,13 @@ QStringList GallerySession::supportedImageExtensions() {
 
 class GallerySession::Private {
 public:
+    struct FitEntry {
+        int row;
+        QString id;
+        QString revision;
+        bool operator==(const FitEntry &) const = default;
+    };
+
     struct PanelViewportState {
         qreal scrollOffset = 0;
         QString cursorEntryId;
@@ -41,6 +49,10 @@ public:
     QString sessionId;
     SourceKind sourceKind = ExternalCatalogSource;
     QString thumbnailProviderName;
+    ::DecodeManager *decodeManager = nullptr;
+    QList<FitEntry> viewerFitPlan;
+    QList<int> viewerFitPrefetchRows;
+    QSharedPointer<ImageSourceProvider> imageSourceProvider;
     ExternalCatalogModel *external = nullptr;
     ImageModel *externalImageModel = nullptr;
     ::ZoinGallery::LocalFilesystemSource *local = nullptr;
@@ -107,6 +119,10 @@ GallerySession::GallerySession(
     d->sessionId = sessionId;
     d->sourceKind = sourceKind;
     d->thumbnailProviderName = thumbnailProviderName;
+    d->decodeManager = decodeManager;
+    d->imageSourceProvider = imageSourceProvider;
+    connect(this, &GallerySession::catalogRevisionChanged, this, &GallerySession::remapViewerFitPlan);
+    connect(decodeManager, &DecodeManager::imageSourceAccessChanged, this, [this] { publishViewerFitPlan(false); });
     d->pageController = new GalleryPageController(
         sessionId, thumbnailProviderName, store, imageSourceProvider, viewerFitCacheByteBudget, this);
 #if defined(ZOIN_ENABLE_VIDEO_PLAYBACK)
@@ -138,6 +154,7 @@ GallerySession::GallerySession(
         connect(d->external,
                 &ExternalCatalogModel::viewerRequestStateAtChanged,
                 this, &GallerySession::viewerRequestStateAtChanged);
+        connect(d->external, &ExternalCatalogModel::viewerFitPlanned, this, &GallerySession::setViewerFitPlan);
         connect(d->external, &ExternalCatalogModel::fileFieldsRead,
                 this, &GallerySession::fileFieldsRead);
         connect(d->external, &ExternalCatalogModel::fileFieldsReadBatch,
@@ -191,6 +208,7 @@ GallerySession::GallerySession(
     connect(d->local,
             &::ZoinGallery::LocalFilesystemSource::viewerRequestStateAtChanged,
             this, &GallerySession::viewerRequestStateAtChanged);
+    connect(d->local, &::ZoinGallery::LocalFilesystemSource::viewerFitPlanned, this, &GallerySession::setViewerFitPlan);
 }
 
 GallerySession::~GallerySession() {
@@ -777,7 +795,9 @@ bool GallerySession::applyExternalCatalogRows(
         || revision != d->catalogRevision) {
         return false;
     }
-    return d->external->applyCatalogRows(entries, d->metadataDeferred);
+    const bool applied = d->external->applyCatalogRows(entries, d->metadataDeferred);
+    if (applied) remapViewerFitPlan();
+    return applied;
 }
 
 void GallerySession::setExternalCatalogReady(bool ready) {
@@ -933,6 +953,21 @@ QString GallerySession::entryNameAt(int index) const {
 QString GallerySession::localPathAt(int index) const {
     return d->external ? d->external->localPathAt(index)
                        : d->local ? d->local->localPathAt(index) : QString();
+}
+
+ImageSourceDescriptor GallerySession::imageSourceDescriptorAt(int index) const {
+    return d->external ? d->external->imageSourceAt(index) : ImageSourceDescriptor{};
+}
+
+QString GallerySession::imageSourceRevisionAt(int index) const {
+    if (entryIdAt(index).isEmpty()) return {};
+    const QString revision = d->local ? d->local->sourceVersionAt(index)
+                                      : imageSourceDescriptorAt(index).contentVersion;
+    return revision.isEmpty() ? QString::number(d->catalogRevision) : revision;
+}
+
+QSharedPointer<ImageSourceProvider> GallerySession::imageSourceProvider() const {
+    return d->imageSourceProvider;
 }
 
 bool GallerySession::isImageAt(int index) const {
@@ -1170,6 +1205,54 @@ void GallerySession::requestViewer(int width, int height) {
     else if (d->local) {
         d->local->requestViewer(d->currentIndex, size);
     }
+}
+
+QList<int> GallerySession::viewerFitPrefetchRows() const {
+    return d->viewerFitPrefetchRows;
+}
+
+qint64 GallerySession::viewerFitByteBudget() const {
+    return d->external ? d->external->viewerFitByteBudget()
+                       : d->local ? d->local->fileListModel()->viewerFitByteBudget() : 0;
+}
+
+void GallerySession::setViewerFitPlan(const QList<int> &rows) {
+    QList<Private::FitEntry> plan;
+    if (d->viewerOpen && !d->shutdown) {
+        plan.reserve(rows.size());
+        for (int row : rows) plan.append({row, entryIdAt(row), imageSourceRevisionAt(row)});
+    }
+    if (plan == d->viewerFitPlan) return;
+    d->viewerFitPlan = std::move(plan);
+    publishViewerFitPlan(true);
+}
+
+void GallerySession::remapViewerFitPlan() {
+    // An equivalent catalog can keep its in-flight decode requests through
+    // a reorder. Their stable identities survive a change of row coordinates.
+    if (d->viewerFitPlan.isEmpty()) return;
+    QList<int> rows;
+    for (const auto &entry : std::as_const(d->viewerFitPlan)) {
+        const int row = entryIdAt(entry.row) == entry.id ? entry.row : indexForEntryId(entry.id);
+        if (row >= 0 && (isImageAt(row) || (rows.isEmpty() && isVideoAt(row)))) {
+            rows.append(row);
+        } else if (rows.isEmpty()) {
+            break;
+        }
+    }
+    setViewerFitPlan(rows);
+}
+
+void GallerySession::publishViewerFitPlan(bool identityChanged) {
+    QList<int> rows;
+    const bool neighbors = sourceReadsEnabled(d->decodeManager->imageCacheMode()) && viewerFitByteBudget() > 0;
+    for (const auto &item : std::as_const(d->viewerFitPlan)) {
+        rows.append(item.row);
+        if (!neighbors) break;
+    }
+    if (d->viewerFitPrefetchRows == rows && (!identityChanged || rows.isEmpty())) return;
+    d->viewerFitPrefetchRows = std::move(rows);
+    emit viewerFitPrefetchRowsChanged();
 }
 
 void GallerySession::requestViewerAt(int index, int width, int height) {

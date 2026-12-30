@@ -12,6 +12,7 @@ QtObject {
     property string navigationEntryId: ""
     property string navigationOriginEntryId: ""
     property int navigationDirection: 0
+    property string deferredReplacementId: ""
 
     property var navigationSession: viewer.session
     onNavigationSessionChanged: {
@@ -24,8 +25,11 @@ QtObject {
         target: controller.navigationSession
         ignoreUnknownSignals: true
         function onViewerRequestStateAtChanged(index) {
-            if (index === controller.viewer.presentedIndex)
+            if (index === controller.viewer.presentedIndex) {
+                if (controller.imageViewport.image.hdrPresentationPending)
+                    controller.refreshCurrentSource()
                 controller.continueFailedNavigation()
+            }
         }
     }
 
@@ -33,7 +37,7 @@ QtObject {
         const failedEntryId = navigationEntryId
         if (navigationDirection === 0 || failedEntryId === ""
                 || viewer.presentedEntryId !== failedEntryId
-                || !viewer.session
+                || !viewer.session || imageViewport.image.hdrPresentationPending || imageViewport.image.hdrActive
                 || typeof viewer.session.viewerDecodeFailedAt !== "function"
                 || !viewer.session.viewerDecodeFailedAt(viewer.presentedIndex))
             return
@@ -41,7 +45,8 @@ QtObject {
         // a navigation intent. Finish that intent before advancing again.
         Qt.callLater(function() {
             if (controller.navigationEntryId !== failedEntryId
-                    || controller.viewer.presentedEntryId !== failedEntryId)
+                    || controller.viewer.presentedEntryId !== failedEntryId
+                    || controller.imageViewport.image.hdrPresentationPending || controller.imageViewport.image.hdrActive)
                 return
             const next = controller.adjacentIndex(
                         controller.viewer.presentedIndex,
@@ -229,6 +234,7 @@ QtObject {
             viewer.currentVideoIdentityValue = ""
             viewer.currentOriginalSizeValue = Qt.size(0, 0)
             viewer.appliedPresentedIndex = -1
+            deferredReplacementId = ""
             viewer.appliedTierSignature = ""
             viewer.synchronizeVideoPlayback()
             viewer.refreshViewerRequestState()
@@ -303,7 +309,8 @@ QtObject {
         viewer.currentVideoIdentityValue = ""
         const sources = sourceTiersAt(viewer.presentedIndex)
         viewer.currentSourcesValue = sources
-        viewer.currentOriginalSizeValue = originalSizeAt(viewer.presentedIndex)
+        viewer.currentOriginalSizeValue = imageViewport.image.hdrActive
+            ? imageViewport.image.selectedPhoto.pixelSize : originalSizeAt(viewer.presentedIndex)
         if (sources.length > 0) {
             const best = sources[sources.length - 1]
             viewer.currentSourceValue = best.source
@@ -314,7 +321,19 @@ QtObject {
         }
         viewer.synchronizeVideoPlayback()
 
-        const indexChanged = forceIndexChange === true
+        // Navigation and background Fit requests advance immediately. Commit
+        // pixels and geometry together once the incoming photo has an output.
+        if (imageViewport.image.hdrPresentationPending) {
+            if (forceIndexChange && viewer.appliedPresentedIndex === viewer.presentedIndex)
+                deferredReplacementId = viewer.presentedEntryId
+            if (sources.length > 0 || viewer.currentViewerRequestState === "failed")
+                imageViewport.image.presentHdrFallback()
+            if (imageViewport.image.hdrPresentationPending)
+                return
+        }
+        const replacesRow = deferredReplacementId !== "" && deferredReplacementId === viewer.presentedEntryId
+        deferredReplacementId = ""
+        const indexChanged = forceIndexChange === true || replacesRow
                 || viewer.appliedPresentedIndex !== viewer.presentedIndex
         const wasFit = previousFitMode === undefined
                 ? imageViewport.zoomFitView : previousFitMode
@@ -327,7 +346,8 @@ QtObject {
             signature += "|" + Number(signatureTier.level) + ":"
                     + signatureTier.source.toString()
         }
-        if (indexChanged && sources.length === 0
+        if (((indexChanged || viewer.currentViewerRequestState === "failed") && sources.length === 0
+                || replacesRow)
                 && !(viewer.currentIsVectorValue && imageViewport.vectorMode
                      && !viewer.session.viewerDecodeFailedAt(viewer.presentedIndex)))
             imageViewport.resetViewerImages()
@@ -346,7 +366,13 @@ QtObject {
             viewer.appliedTierSignature = signature
         }
 
-        if (sources.length > 0) {
+        if (imageViewport.image.hdrActive && sources.length === 0) {
+            const size = viewer.currentOriginalSizeValue
+            imageViewport.sourceSizeFallbackPending = false
+            imageViewport.applyOriginalSize(Qt.size(size.width / viewer.devicePixelRatio,
+                                                   size.height / viewer.devicePixelRatio))
+        }
+        if (sources.length > 0 || imageViewport.image.hdrActive) {
             viewer.appliedPresentedIndex = viewer.presentedIndex
             if (viewer.currentIsVectorValue && !imageViewport.imageTextureReady) {
                 if (indexChanged) {
@@ -362,6 +388,16 @@ QtObject {
 
     property int pendingVectorGeometryIndex: -1
     property bool pendingVectorFit: true
+    property Connections photoPresentationConnection: Connections {
+        target: controller.imageViewport.image
+        function onHdrFallbackRequested() { controller.refreshCurrentSource() }
+        function onHdrPresentationPendingChanged() {
+            if (!controller.imageViewport.image.hdrPresentationPending) {
+                controller.refreshCurrentSource()
+                controller.continueFailedNavigation()
+            }
+        }
+    }
     property Connections vectorPresentationConnection: Connections {
         target: controller.imageViewport
         function onVectorSourcePresented(source) {
@@ -462,7 +498,7 @@ QtObject {
                 requestIndex(viewer.presentedIndex, 1, true)
             return
         }
-        if (viewer.currentIsVector || imageViewport.zoomFitView && !viewer.sphericViewerMode
+        if (imageViewport.image.hdrActive || viewer.currentIsVector || imageViewport.zoomFitView && !viewer.sphericViewerMode
                 && !viewer.nearestNeighbor) {
             requestIndex(viewer.presentedIndex, 1, true)
             viewer.refreshCurrentSource()

@@ -181,7 +181,7 @@ public:
             return {{}, {}, 0, PageError::CannotRead};
         ExifOrientation orientation;
         const QSize size = dimensions(orientation);
-        if (!validPageRaster(size) || canceled())
+        if (!validPageSourceRaster(size) || canceled())
             return {{}, {}, 0, PageError::CannotRead};
         QImage result(size, QImage::Format_RGBA8888_Premultiplied);
         if (result.isNull())
@@ -342,10 +342,25 @@ bool validPageRaster(QSize size)
         && qint64(size.width()) * size.height() <= MaxRasterPixels;
 }
 
+bool validPageSourceRaster(QSize size)
+{
+    return !size.isEmpty() && size.width() <= MaxRasterEdge && size.height() <= MaxRasterEdge
+        && qint64(size.width()) * size.height() <= MaximumPageSourcePixels;
+}
+
 QSize boundedPageRaster(QSizeF size, QSize target, bool allowUpscale)
 {
     if (size.isEmpty() || !std::isfinite(size.width()) || !std::isfinite(size.height()))
         return {};
+    if (!allowUpscale && validPageRaster(target)
+        && target.width() <= size.width() && target.height() <= size.height()) {
+        // A Fit raster already rounded to whole pixels can have either adjacent
+        // integer on its short edge. Preserve that raster when fitting it again.
+        const qreal shortEdgeError = qAbs(target.width() * size.height() - target.height() * size.width())
+                                     / qMax(size.width(), size.height());
+        if (shortEdgeError < 1)
+            return target;
+    }
     QSizeF bounds = target.isEmpty() ? size : QSizeF(target);
     bounds = bounds.boundedTo(QSize(MaxRasterEdge, MaxRasterEdge));
     QSizeF scaled = size.scaled(bounds, Qt::KeepAspectRatio);
@@ -379,6 +394,11 @@ bool PagedImageDocument::canOpen(const QString &name)
 bool PagedImageDocument::usesPageThumbnail(const QString &name)
 {
     const QString extension = QFileInfo(name).suffix().toLower();
+#if defined(ZOIN_ENABLE_PSD)
+    if (extension == QLatin1String("psd") || extension == QLatin1String("psb")
+        || extension == QLatin1String("pdd") || extension == QLatin1String("psdt"))
+        return true;
+#endif
     return isPdf(name) || extension == QLatin1String("tiff") || extension == QLatin1String("tif")
         || heifExtensions().contains(extension);
 }

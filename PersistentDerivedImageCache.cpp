@@ -410,6 +410,11 @@ bool keysEqual(const DerivedKey &left, const DerivedKey &right) {
     return sameArtifactRevision(left, right) && left.targetTier == right.targetTier;
 }
 
+bool coversViewerFit(const DerivedKey &key, const QSize &pixels) {
+    return key.artifact != Artifact::ViewerFit
+        || (pixels.width() >= key.targetTier.width() && pixels.height() >= key.targetTier.height());
+}
+
 bool servesThumbnailRequest(const DerivedKey &stored, const QSize &storedPixels,
                             const DerivedKey &request) {
     // An exact-size request can finish with fewer pixels, for example when
@@ -443,7 +448,7 @@ bool readImageHeader(QDataStream &stream, DerivedKey &key, QSize &storedPixelSiz
     return stream.status() == QDataStream::Ok && key.isValid() &&
         (key.decoderSchema == QString::fromLatin1(DerivedDecoderSchema) ||
          key.decoderSchema == QString::fromLatin1(IconDecoderSchema)) &&
-        !storedPixelSize.isEmpty();
+        !storedPixelSize.isEmpty() && coversViewerFit(key, storedPixelSize);
 }
 
 bool parsePreparedEntry(const QByteArray &entry, DerivedKey &key,
@@ -951,6 +956,8 @@ bool PersistentDerivedImageCache::hasImage(
         && servesThumbnailRequest(stored, pixels, key)) {
         return true;
     }
+    if (key.artifact == Artifact::ViewerFit)
+        return readCachedImageHeader(cacheFilePath(key), stored, pixels) && keysEqual(stored, key);
     const QFileInfo file(cacheFilePath(key));
     return file.isFile() && file.size() > 0 &&
         file.size() <= MaximumEntryBytes;
@@ -1035,6 +1042,8 @@ QByteArray PersistentDerivedImageCache::createImageForCache(
     }
     const DerivedKey key = keyForRequest(request);
     QSize pixels = image.size();
+    if (!coversViewerFit(key, pixels))
+        return {};
     if (key.artifact == Artifact::Thumbnail) {
         pixels = boundedPanelThumbnailSize(pixels);
         const QString path = reusableThumbnailPath(key);

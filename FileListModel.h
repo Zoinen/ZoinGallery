@@ -170,6 +170,7 @@ public:
     Q_INVOKABLE QString viewerRequestStateForIndex(int index) const;
     QList<QPair<QString, int>> viewerImageSourcesForIndex(
         int index, const QSize &viewerSize = QSize()) const;
+    qint64 viewerFitByteBudget() const { return _viewerImageCache.fitByteBudget(); }
     QImage viewerForImageId(const QString &imageId);
     QImage fullSizeViewerForImageId(const QString &imageId);
 

@@ -1,16 +1,20 @@
 #include "ThumbnailLoader.h"
 #include "Decoders/JpegDecoder.h"
+#include "Decoders/JpegGainMap.h"
 #include "Decoders/PagedImageDocument.h"
 #include "Decoders/RawDecoder.h"
 #include "Decoders/WebpCodec.h"
 #include "PersistentImageCache.h"
 #include "Runners/ImageDecodeRunner.h"
+#include "ViewerImageCache.h"
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImageReader>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QTemporaryDir>
@@ -148,6 +152,128 @@ class ViewerDecodeSourceTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void recognizesIsoJpegGainMapInPrimaryHeader() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile file(directory.filePath(QStringLiteral("fixture.jpg")));
+        const auto write = [&](const QByteArray &bytes) {
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(file.write(bytes), bytes.size());
+            file.close();
+        };
+        const QByteArray marker = QByteArray::fromHex("ffe20020")
+            + QByteArray("urn:iso:std:iso:ts:21496:-1", 27) + QByteArray(3, '\0');
+        write(QByteArray::fromHex("ffd8") + marker + QByteArray::fromHex("ffd9"));
+        QVERIFY(ZoinGallery::jpegHasIsoGainMap(file.fileName()));
+        write(QByteArray::fromHex("ffd8ffda") + marker);
+        QVERIFY(!ZoinGallery::jpegHasIsoGainMap(file.fileName()));
+        write(QByteArray::fromHex("ffd8ffe20100") + marker.sliced(4));
+        QVERIFY(!ZoinGallery::jpegHasIsoGainMap(file.fileName()));
+    }
+
+    void bundledPhotoshopCompositeRetainsSixteenBitSamples() {
+        if (!QImageReader::supportedImageFormats().contains("psd"))
+            QSKIP("Requires the Conan Photoshop decoder");
+        QByteArray data;
+        QDataStream output(&data, QIODevice::WriteOnly);
+        output.writeRawData("8BPS", 4);
+        output << quint16(1) << quint32(0) << quint16(0) << quint16(3)
+               << quint32(1) << quint32(2) << quint16(16) << quint16(3)
+               << quint32(0) << quint32(0) << quint32(0) << quint16(0);
+        output << quint16(1025) << quint16(32802)  // R
+               << quint16(2092) << quint16(41029)  // G
+               << quint16(3285) << quint16(52079); // B
+        QBuffer source(&data);
+        QImageReader reader(&source, "psd");
+        QCOMPARE(reader.size(), QSize(2, 1));
+        const auto image = reader.read();
+        QCOMPARE(image.format(), QImage::Format_RGBX64);
+        const auto *row = reinterpret_cast<const QRgba64 *>(image.constScanLine(0));
+        QCOMPARE(row[0].red(), 1025);
+        QCOMPARE(row[1].blue(), 52079);
+    }
+
+    void photoshopCompositeCoversViewerFit() {
+        if (!QImageReader::supportedImageFormats().contains("psd"))
+            QSKIP("Requires the Conan Photoshop decoder");
+        QTemporaryDir directory;
+        QFile file(directory.filePath("stripes.psd"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QSize size(994, 663);
+        QDataStream output(&file);
+        output.writeRawData("8BPS", 4);
+        output << quint16(1) << quint32(0) << quint16(0) << quint16(3)
+               << quint32(size.height()) << quint32(size.width()) << quint16(8) << quint16(3)
+               << quint32(0) << quint32(0) << quint32(0) << quint16(0);
+        QByteArray row(size.width(), '\0');
+        for (int x = 0; x < row.size(); ++x)
+            row[x] = (x / 16) % 2 ? char(255) : char(0);
+        for (int channel = 0; channel < 3; ++channel) {
+            for (int y = 0; y < size.height(); ++y)
+                QCOMPARE(file.write(row), row.size());
+        }
+        file.close();
+
+        ImageInfo info;
+        info.path = file.fileName();
+        QVERIFY(ThumbnailLoader::readMetadata(info));
+        QCOMPARE(info.imageSize, size);
+        for (const QSize viewport : {QSize(640, 210), QSize(319, 480)}) {
+            auto request = ViewerImageCache::makeRequest(info, size, viewport);
+            ImageData data(request);
+            QVERIFY(ThumbnailLoader::readImage(data));
+            DecodedImageInfo decoded;
+            const auto frame = ThumbnailLoader::decode(data, decoded);
+            QCOMPARE(frame.size(), request.targetSize);
+            QVERIFY(frame.pixelColor(2, 5).red() < 20);
+            QVERIFY(frame.pixelColor(7, 5).red() > 235);
+            ViewerImageCache cache("psd-fit-", QSharedPointer<ProviderImageStore>::create());
+            QVERIFY(cache.storeDecodedImage(request, frame, decoded).presentable);
+        }
+    }
+
+    void rasterPageFitPreservesRoundedTargets() {
+        using namespace ZoinGallery;
+        const QSize source(7952, 5304);
+        const QSize target(2521, 1682);
+        QCOMPARE(boundedPageRaster(source, target, false), target);
+        QCOMPARE(boundedPageRaster(source.transposed(), target.transposed(), false),
+                 target.transposed());
+        // A rectangular viewport still needs fitting, and a raster may not
+        // exceed either its source or the page allocation limit.
+        QCOMPARE(boundedPageRaster(source, QSize(200, 100), false), QSize(149, 100));
+        QCOMPARE(boundedPageRaster(QSize(16, 9), QSize(320, 180), false), QSize(16, 9));
+        const QSize capped = boundedPageRaster(source, source, false);
+        QVERIFY(validPageRaster(capped));
+        QVERIFY(capped.width() < source.width());
+    }
+
+    void fullResolutionHdrExportFallbacks() {
+        const auto fixture = qEnvironmentVariable("ZOIN_HDR_EXPORT_DIR");
+        if (fixture.isEmpty())
+            QSKIP("Set ZOIN_HDR_EXPORT_DIR to the Adobe HDR export directory");
+        const QDir directory(fixture);
+        const auto paths = directory.entryList({"*.avif", "*.dng", "*.jpg", "*.png", "*.psd", "*.tif"},
+                                                QDir::Files);
+        QVERIFY(paths.size() >= 7);
+        for (const auto &name : paths) {
+            ImageDecodeRequest request;
+            request.info.path = directory.filePath(name);
+            request.targetSize = QSize(960, 640);
+            request.expandToCacheResolution = false;
+            QElapsedTimer timer;
+            timer.start();
+            QVERIFY2(ThumbnailLoader::readMetadata(request.info), qPrintable(name));
+            QVERIFY2(request.info.imageSize.width() > 7000, qPrintable(name));
+            ImageData data(request);
+            QVERIFY2(ThumbnailLoader::readImage(data), qPrintable(name));
+            DecodedImageInfo decoded;
+            const auto image = ThumbnailLoader::decode(data, decoded);
+            QVERIFY2(!image.isNull(), qPrintable(name));
+            qInfo() << name << decoded.decoderUsed << timer.elapsed() << "ms";
+        }
+    }
+
     void rgbPngThumbnailRemainsOpaque() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

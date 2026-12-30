@@ -577,9 +577,13 @@ void ExternalCatalogModel::scheduleViewerDecodeAt(
 
     const bool videoAnchor = isVideoAt(row);
     if (videoAnchor && viewportSize.isEmpty()) return;
-    if (!videoAnchor && viewerDecodeFailedAt(row)) return;
+    if (!videoAnchor && viewerDecodeFailedAt(row)) {
+        if (loadedEntry(row).id == _viewerEntryId) emit viewerFitPlanned({});
+        return;
+    }
 
     const Entry &requestedEntry = loadedEntry(row);
+    const QString requestedEntryId = requestedEntry.id;
     const QSize requestedOriginalSize = requestedEntry.originalSize.isValid()
         ? requestedEntry.originalSize
         : requestedEntry.item ? requestedEntry.item->fullSize() : QSize();
@@ -670,6 +674,8 @@ void ExternalCatalogModel::scheduleViewerDecodeAt(
     if (!requests.isEmpty()) {
         _decodeManager->decodeImages(requests);
     }
+    if (explicitCurrentPlan && !viewportSize.isEmpty() && requestedEntryId == _viewerEntryId)
+        emit viewerFitPlanned(candidates);
 }
 
 QList<int> ExternalCatalogModel::viewerCandidateRows(

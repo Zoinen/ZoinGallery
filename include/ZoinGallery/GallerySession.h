@@ -23,6 +23,7 @@ class ThumbnailMemoryCache;
 class VideoPlaybackController;
 class VideoMutePreference;
 class ImageSourceProvider;
+struct ImageSourceDescriptor;
 
 class GallerySession final : public QObject {
     Q_OBJECT
@@ -58,6 +59,7 @@ class GallerySession final : public QObject {
     Q_PROPERTY(QObject *pageController READ pageController CONSTANT)
     Q_PROPERTY(QUrl viewerSource READ viewerSource NOTIFY viewerSourceChanged)
     Q_PROPERTY(int viewerSourceLevel READ viewerSourceLevel NOTIFY viewerSourceChanged)
+    Q_PROPERTY(QList<int> viewerFitPrefetchRows READ viewerFitPrefetchRows NOTIFY viewerFitPrefetchRowsChanged)
     Q_PROPERTY(QString viewerPreviousEntryId READ viewerPreviousEntryId
                NOTIFY viewerPreviousStateChanged)
     Q_PROPERTY(QString viewerPreviousReturnEntryId
@@ -173,6 +175,9 @@ public:
     Q_INVOKABLE int indexForEntryId(const QString &entryId) const;
     Q_INVOKABLE QString entryNameAt(int index) const;
     Q_INVOKABLE QString localPathAt(int index) const;
+    ImageSourceDescriptor imageSourceDescriptorAt(int index) const;
+    QString imageSourceRevisionAt(int index) const;
+    QSharedPointer<ImageSourceProvider> imageSourceProvider() const;
     Q_INVOKABLE bool isVectorAt(int index) const;
     Q_INVOKABLE QUrl vectorSourceAt(int index) const;
     Q_INVOKABLE void reportVectorFailure(int index, const QUrl &source);
@@ -201,6 +206,8 @@ public:
     Q_INVOKABLE void requestViewer(int width, int height);
     Q_INVOKABLE void requestViewerAt(int index, int width, int height);
     Q_INVOKABLE void requestPresentedViewerAt(int index, int width, int height);
+    QList<int> viewerFitPrefetchRows() const;
+    qint64 viewerFitByteBudget() const;
 
     Q_INVOKABLE void setViewerPreviousState(
         const QString &previousEntryId,
@@ -230,6 +237,7 @@ signals:
     void videoPlaybackAvailableChanged();
     void viewerOpenChanged();
     void viewerSourceChanged();
+    void viewerFitPrefetchRowsChanged();
     void viewerSourceAtChanged(int index);
     void vectorSourceAtChanged(int index);
     void viewerRequestStateAtChanged(int index);
@@ -273,6 +281,9 @@ private:
                    qint64 viewerNativeCacheByteBudget,
                    QObject *parent);
     void sanitizeViewerPreviousStateForCatalog();
+    void setViewerFitPlan(const QList<int> &rows);
+    void remapViewerFitPlan();
+    void publishViewerFitPlan(bool identityChanged);
     void restorePanelViewportStateForPath(const QString &path);
     void rememberPanelViewportStateForCurrentPath();
     ExternalCatalogApplyContext externalCatalogContext(

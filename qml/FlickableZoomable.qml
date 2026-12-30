@@ -42,6 +42,12 @@ ViewerViewportGestures {
     // poster Image; input, zoom, pan, rotation, and resampling stay here.
     property bool nearestNeighbor: false
     property bool videoMode: false
+    property bool imageHdrEnabled: true
+    property QtObject hdrImageSession: null
+    property int hdrImageIndex: -1
+    property int hdrNeighborIndex: -1
+    property list<int> hdrFitPrefetchRows
+    property string hdrImageRevision: ""
     property bool pagedImage: false
     property var videoFrameSource: null
     property var videoPosterImage: null
@@ -686,7 +692,8 @@ ViewerViewportGestures {
     }
 
     function resetViewerImages() {
-        sourceController.resetViewerImages()
+        if (!image.hdrPresentationPending)
+            sourceController.resetViewerImages()
     }
 
     function remapImageIndex(oldIndex, newIndex) {
@@ -703,7 +710,8 @@ ViewerViewportGestures {
     onSimpleSourceIsVectorChanged: sourceController.applySimpleSource()
 
     function setImage(imageIdUrl, originalSize_, fromIndex, level) {
-        sourceController.setImage(imageIdUrl, originalSize_, fromIndex, level)
+        if (!image.hdrPresentationPending || fromIndex !== hdrImageIndex)
+            sourceController.setImage(imageIdUrl, originalSize_, fromIndex, level)
     }
 
     function setPageImage(url, size, index) {

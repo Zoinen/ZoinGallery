@@ -71,6 +71,7 @@ QtObject {
         }
         captureTransitionTarget(true)
         if (!viewer.pagePresentation.waitingForPdf
+                && !(imageViewport.imageHdrEnabled && imageViewport.hdrImageIndex >= 0)
                 && viewer.currentSourceValue.toString() === ""
                 && viewer.transitionThumbnailSource.toString() !== "") {
             imageViewport.setImage(viewer.transitionThumbnailSource,
@@ -96,7 +97,8 @@ QtObject {
         setPanelTransition(false)
         viewer.transitionThumbnailSource = ""
         viewer.transitionHasGeometry = false
-        imageViewport.zoomToFit(true)
+        if (!imageViewport.image.hdrPresentationPending)
+            imageViewport.zoomToFit(true)
         viewer.videoPlaybackInitializationAllowed = true
         viewer.synchronizeVideoPlayback()
     }

@@ -1044,8 +1044,10 @@ CacheUsageMode DecodeManager::imageCacheMode() const {
 }
 
 void DecodeManager::setImageCacheMode(CacheUsageMode mode) {
+    const bool accessChanged = sourceReadsEnabled(mode) != sourceReadsEnabled(_imageCacheMode);
     _imageCacheMode = mode;
     _imageCacheNeedsDump = _imageCacheNeedsDump || cacheWritesEnabled(mode);
+    if (accessChanged) emit imageSourceAccessChanged();
 }
 
 CacheUsageMode DecodeManager::fileListCacheMode() const {

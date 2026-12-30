@@ -8,6 +8,10 @@ QtObject {
     required property var fileFieldDescriptors
     required property var columnSchema
     required property real devicePixelRatio
+    readonly property bool striped: panelRoot.presentationMode === "columns"
+                                    && !!columnSchema?.[0]?.presetField
+    readonly property var nameColumn: nameIndex >= 0 ? columnSchema[nameIndex] : null
+    readonly property var sizeColumn: sizeIndex >= 0 ? columnSchema[sizeIndex] : null
     readonly property FontMetrics columnMetrics: FontMetrics {
         font: Qt.font({
             family: presentation.panelRoot.metrics.panelFontFamily,
@@ -37,14 +41,34 @@ QtObject {
             if (!column.autoWidth)
                 return available * Math.max(1, Number(column.width || 1)) / Math.max(1, totalWeight)
             const role = String(column.role || column.id || "")
-            if (role === "name") {
+            if (column.percent)
+                return 0
+            if (role === "name" && (!column.presetField || !column.width)) {
                 nameIndex = index
                 return 0
             }
-            const content = role === "size" ? columnMetrics.advanceWidth(sizeSample)
-                : columnMetrics.advanceWidth("0") * Math.max(1, Number(column.width || 1))
+            const digits = Math.max(1, Number(column.width || 1))
+            let content = columnMetrics.advanceWidth("0") * digits
+            if (role === "size" && !column.presetField)
+                content = columnMetrics.advanceWidth(sizeSample)
+            if (column.presetField) {
+                // A unit suffix can be wider than a digit. Account names
+                // also need more room than the default eight terminal cells.
+                if (role === "size" || role === "physical")
+                    content += columnMetrics.advanceWidth("M")
+                if ((role === "owner" || role === "group") && digits === 8)
+                    content *= 2
+            }
             return Math.max(content, columnMetrics.advanceWidth(String(column.title || ""))) + padding
         })
+        const remaining = Math.max(0, available - widths.reduce((sum, width) => sum + width, 0))
+        const percentTotal = columns.reduce((sum, column) =>
+            sum + (column.autoWidth && column.percent ? column.width : 0), 0)
+        const percentBase = Math.max(nameIndex < 0 ? 1 : 100, percentTotal)
+        for (let i = 0; i < columns.length; ++i) {
+            if (columns[i].autoWidth && columns[i].percent)
+                widths[i] = remaining * columns[i].width / percentBase
+        }
         const used = widths.reduce((sum, width) => sum + width, 0)
         if (nameIndex >= 0) {
             const minimumName = Math.min(available / Math.max(1, columns.length),
@@ -200,6 +224,11 @@ QtObject {
                            - Number(layout.paddingLeft || 0)
                            - Number(layout.paddingRight || 0))
                 : Math.max(0, Number(panelRoot.width || 0))
+        if (striped) {
+            // ColumnMajorStrategy floors the physical stride once for all stripes.
+            const pixels = Math.round(availableWidth * devicePixelRatio)
+            return Math.floor(pixels / panelRoot.columnCount) / devicePixelRatio
+        }
         return detailsPixelExtent(Math.max(
             0, availableWidth - detailsRowContentInset() * 2))
     }

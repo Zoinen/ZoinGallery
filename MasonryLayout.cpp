@@ -152,7 +152,10 @@ void MasonryLayout::componentComplete() {
             requestRewrap(false);
             return;
         }
-        if (_presentationMode == Columns) {
+        // Details includes the unused fraction of the last viewport row
+        // in its scroll extent. A height-only resize changes that fraction
+        // even though the file geometries themselves have not moved.
+        if (_presentationMode == Columns || _presentationMode == Details) {
             rewrap(false);
             updateNeedScroll();
             return;

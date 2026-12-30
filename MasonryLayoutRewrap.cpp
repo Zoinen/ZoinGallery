@@ -87,6 +87,16 @@ void MasonryLayout::updateFixedContentExtent(
             if (_presentationMode == Columns) {
                 setContentHeight(last.offset + last.extent);
             }
+            else if (_presentationMode == Details) {
+                // Collapsed sections and sticky headings change the final
+                // page. Reserve just enough space to reach its next row edge.
+                const qreal bottom = last.offset + last.extent + _paddingBottom;
+                const qreal minimum = bottom - height();
+                const bool fitsRow = height() >= groupHeaderHeight()
+                    - groupHeaderTopSpacing() + plan.extent;
+                setContentHeight(minimum > 0 && fitsRow
+                    ? height() + alignedDetailsOffset(minimum, 1) : bottom);
+            }
             else {
                 setContentHeight(last.offset + last.extent + _paddingBottom);
             }

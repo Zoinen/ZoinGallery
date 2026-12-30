@@ -543,7 +543,7 @@ GalleryFixedLayoutPlan ColumnMajorStrategy::plan(
     GalleryFixedLayoutPlan result;
     result.mode = GalleryPresentationMode::Columns;
     result.entryCount = qMax(0, entryCount);
-    result.columns = qBound(2, request.columnCount, 3);
+    result.columns = qBound(2, request.columnCount, 20);
     result.extent = qMax<qreal>(1, GridMetrics(request.devicePixelRatio).snap(request.density));
     result.devicePixelRatio = request.devicePixelRatio;
     result.rowsPerColumn = qMax(1, static_cast<int>(std::floor(

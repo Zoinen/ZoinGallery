@@ -496,7 +496,7 @@ int MasonryLayout::columnCount() const {
 }
 
 void MasonryLayout::setColumnCount(int columnCount) {
-    columnCount = qBound(2, columnCount, 3);
+    columnCount = qBound(2, columnCount, 20);
     if (_columnCount == columnCount) {
         return;
     }

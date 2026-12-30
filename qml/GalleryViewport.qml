@@ -127,7 +127,7 @@ Item {
         const horizontal = galleryLayout.presentationMode
                 === GalleryViewportItem.Columns
         const dpr = Math.max(0.01, Number(viewportRoot.panelRoot.devicePixelRatio) || 1)
-        const topSpacing = Math.round(8 * dpr) / dpr
+        const topSpacing = galleryLayout.groupHeaderTopSpacing
         for (let i = 0; i < headers.length; ++i) {
             const data = headers[i]
             const offset = Number(data.offset || 0)
@@ -284,7 +284,7 @@ Item {
         currentIndex: viewportRoot.controller.currentIndex
         presentationMode: GalleryViewportItem.Masonry
         columnCount: Math.max(
-                         2, Math.min(3,
+                         2, Math.min(20,
                                      viewportRoot.panelRoot.columnCount))
         spacing: viewportRoot.panelRoot.itemSpacing
         listView: viewportRoot.panelRoot.listView
@@ -488,7 +488,7 @@ Item {
                 function snapLogical(value) {
                     return Math.round(value * hostDpr) / hostDpr
                 }
-                readonly property real topSpacing: snapLogical(8)
+                readonly property real topSpacing: galleryLayout.groupHeaderTopSpacing
                 readonly property real interactiveWidth:
                     Math.max(0, snapLogical(width - viewportRoot.groupHeaderScrollClearance))
                 motionActive: galleryLayout.scrollAnimationRunning && !currentSticky

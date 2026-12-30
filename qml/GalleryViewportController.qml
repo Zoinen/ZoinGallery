@@ -270,17 +270,8 @@ QtObject {
             return column * columnWidth
         }
 
-        if (presentationMode === "details") {
-            const rowExtent = Math.max(1, Number(
-                galleryLayout.indexGeometry(galleryLayout.currentIndex).height))
-            const coordinate = target / rowExtent
-            const row = revealDirection < 0
-                    ? Math.floor(coordinate + epsilon)
-                    : Math.ceil(coordinate - epsilon)
-            // Details rows start at paddingTop, so a row's screen Y matches
-            // row zero precisely when contentY is an integer row pitch.
-            return row * rowExtent
-        }
+        if (presentationMode === "details")
+            return galleryLayout.alignedDetailsOffset(target, revealDirection)
         return value
     }
 

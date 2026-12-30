@@ -3828,10 +3828,14 @@ private slots:
         QTRY_VERIFY(!layout->visibleGroupHeaders().isEmpty());
         auto *layer = panel->findChild<QQuickItem *>("galleryGroupHeaderLayer");
         QVERIFY(layer);
+        // Separators share the layer and the header's object name prefix.
+        const auto isHeader = [](QQuickItem *item) {
+            return item->isVisible() && item->property("groupKey").isValid();
+        };
         auto headerCount = [&]() {
             int count = 0;
             for (auto *item : layer->childItems())
-                if (item->objectName().startsWith("galleryGroupHeader-") && item->isVisible()) ++count;
+                if (isHeader(item)) ++count;
             return count;
         };
         QTRY_VERIFY(headerCount() > 0);
@@ -3847,7 +3851,7 @@ private slots:
             QTest::qWait(100);
             const qreal barStart = scrollBar->mapToScene(QPointF()).x();
             for (auto *header : layer->childItems()) {
-                if (!header->objectName().startsWith("galleryGroupHeader-") || !header->isVisible()) continue;
+                if (!isHeader(header)) continue;
                 auto *count = header->findChild<QQuickItem *>(header->objectName() + "-count");
                 QVERIFY(count);
                 QVERIFY(count->mapToScene(QPointF(count->width(), 0)).x() <= barStart - 7.9);
@@ -4710,6 +4714,146 @@ private slots:
         QVERIFY(qAbs(detailsLayout->contentY()) < 0.0001);
 
         detailsRuntime->shutdown();
+        runtime->shutdown();
+    }
+
+    void detailsKeyboardAlignsVisibleRows_data() {
+        QTest::addColumn<bool>("resize");
+        QTest::addColumn<bool>("grouped");
+        QTest::newRow("height-only-resize") << true << false;
+        QTest::newRow("partial-scroll") << false << false;
+        QTest::newRow("pinned-heading") << false << true;
+    }
+
+    void detailsKeyboardAlignsVisibleRows() {
+        QFETCH(bool, resize);
+        QFETCH(bool, grouped);
+        QQuickView view;
+        const qreal dpr = view.devicePixelRatio();
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        QVERIFY(runtime);
+        auto *session = runtime->createExternalSession("details-keyboard");
+        constexpr int count = 36;
+        QVERIFY(session && session->applyExternalCatalog(plainCatalog(count), 1));
+        session->setCurrentIndex(0);
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(
+            view, session, "detailsKeysSession", "details"));
+        QVERIFY(panel);
+        panel->setProperty("devicePixelRatio", dpr);
+        panel->setProperty("showDetailsHeader", false);
+        panel->setProperty("animateLayoutChanges", false);
+        panel->setProperty("separateFileExtensions", true);
+        if (QFile::exists(":/F4QtHost/icons/lucide/chevron-down.svg"))
+            QVERIFY(setPanelObjectProperties(panel, "iconResolver",
+                {{"compactPrefix", "qrc:/F4QtHost/icons/lucide"}}));
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        panel->setHeight(resize ? 280 : 292);
+        layout->setDensity(resize ? 28 : 25.2);
+        QTRY_COMPARE(layout->count(), count);
+        if (grouped)
+            panel->setProperty("groupDescriptors", QVariantList{QVariantMap{
+                {"key", "a"}, {"title", "Files"}, {"startIndex", 0}, {"count", count}}});
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        panel->forceActiveFocus();
+        view.requestActivate();
+        QTRY_VERIFY(panel->hasActiveFocus());
+        const qreal pitch = layout->indexGeometry(0).height();
+        const auto press = [&](Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QTest::keyClick(&view, key, mods);
+            QCoreApplication::processEvents();
+        };
+        if (resize) {
+            // Leave a partial row at the bottom without changing width,
+            // density or catalog.
+            panel->setHeight(292);
+            QTRY_COMPARE(layout->height(), 292);
+        }
+        if (resize || grouped) {
+            for (int i = 1; i < count; ++i)
+                press(Qt::Key_Down);
+            QCOMPARE(session->currentIndex(), count - 1);
+        } else {
+            for (int i = 0; i < 5; ++i)
+                press(Qt::Key_Down);
+            // Like a precision wheel or scrollbar, leave a partial first
+            // row. The next target is already inside the viewport.
+            layout->setContentY(8);
+            QCOMPARE(layout->contentY(), 8);
+            press(Qt::Key_Down);
+            QCOMPARE(session->currentIndex(), 6);
+        }
+
+        const auto firstRow = [&] {
+            const qreal gap = grouped ? qRound(8 * dpr) / dpr : 0;
+            return qRound(qMax<qreal>(0, layout->contentY() - gap) / pitch);
+        };
+        const auto checkRows = [&] {
+            const int first = firstRow();
+            auto *row = findVisualItem(panel, QString("galleryDetailsRow-%1").arg(first));
+            QVERIFY(row);
+            const qreal top = grouped ? layout->groupHeaderHeight()
+                - qMin(layout->contentY(), qRound(8 * dpr) / dpr) : 0;
+            const qreal y = (row->mapToItem(layout, QPointF()).y() - top) * dpr;
+            QVERIFY2(qAbs(y) < .001, qPrintable(QString(
+                "first row %1 starts at %2 physical px, cursor=%3, offset=%4, max=%5, pitch=%6")
+                .arg(first).arg(y).arg(session->currentIndex()).arg(layout->contentY())
+                .arg(layout->contentHeight() - layout->height()).arg(pitch)));
+            const QRectF cursor = layout->indexGeometry(session->currentIndex())
+                .translated(0, -layout->contentY());
+            QVERIFY(cursor.top() >= top - .001 && cursor.bottom() <= layout->height() + .001);
+        };
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto capture = view.grabWindow();
+        QVERIFY(!capture.isNull());
+        QVERIFY(capture.save(visualCapturePath(
+            QString("details-keyboard-%1.png").arg(QTest::currentDataTag()),
+            directory.filePath("details-keyboard.png"))));
+        checkRows();
+        for (const auto key : {Qt::Key_Home, Qt::Key_Right, Qt::Key_Left,
+                               Qt::Key_PageDown, Qt::Key_Insert,
+                               Qt::Key_PageDown, Qt::Key_PageDown, Qt::Key_PageDown,
+                               Qt::Key_End, Qt::Key_Up, Qt::Key_PageUp, Qt::Key_Home}) {
+            press(key);
+            checkRows();
+        }
+        for (const auto key : {Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Up,
+                               Qt::Key_PageUp, Qt::Key_Home}) {
+            press(key, Qt::ShiftModifier);
+            checkRows();
+        }
+        // Keyboard commands such as quick search can move the cursor
+        // through the session instead of the panel's spatial key handler.
+        session->setCurrentIndex(count - 2);
+        QTRY_VERIFY(layout->contentY() > pitch);
+        checkRows();
+        // The cursor can be on the opposite side of the viewport from
+        // the key direction after scrolling without moving the cursor.
+        layout->setContentY(8);
+        press(Qt::Key_Up);
+        QCOMPARE(session->currentIndex(), count - 3);
+        checkRows();
+        press(Qt::Key_End, Qt::ShiftModifier);
+        checkRows();
+        QCOMPARE(session->currentIndex(), count - 1);
+        for (int i = firstRow(); i < count; ++i) {
+            for (const auto *prefix : {"galleryDetailsRow-", "galleryFallbackIcon-",
+                                       "galleryBaseName-", "galleryExtension-", "gallerySize-"}) {
+                const QString name = QString::fromLatin1(prefix) + QString::number(i);
+                auto *leaf = findVisualItem(panel, name);
+                QVERIFY2(leaf && leaf->isVisible(), qPrintable(name));
+                const auto *scene = view.contentItem();
+                const QPointF p = leaf->mapToItem(scene, QPointF());
+                for (const qreal value : {p.x(), p.y(), leaf->width(), leaf->height()})
+                    QVERIFY2(qAbs(value * dpr - qRound(value * dpr)) < .001,
+                             qPrintable(name + " at " + QString::number(value * dpr)));
+                QCOMPARE(leaf->mapToItem(scene, QPointF(1, 0)) - p, QPointF(1, 0));
+                QCOMPARE(leaf->mapToItem(scene, QPointF(0, 1)) - p, QPointF(0, 1));
+            }
+        }
         runtime->shutdown();
     }
 
@@ -14430,6 +14574,7 @@ private slots:
             view, session, QStringLiteral("detailsMetricsSession"),
             QStringLiteral("details"));
         QVERIFY(panel);
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
         panel->setProperty("showDetailsHeader", false);
         panel->setProperty("density", 24.2);
         panel->setProperty("height", 435.2);
@@ -14448,9 +14593,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(layout->needScroll(), 3000);
         QTRY_VERIFY_WITH_TIMEOUT(scrollBar->isVisible(), 3000);
 
-        QTRY_VERIFY_WITH_TIMEOUT(
-            layout->contentHeight() > logicalCount * layout->density(),
-            3000);
+        // The scroll range must use the actual pixel-snapped row height.
+        // Multiplying the requested density by 29k compounds rounding error.
+        const qreal pitch = layout->indexGeometry(0).height();
+        const int rows = qFloor(layout->height() / pitch + 1e-9);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(layout->contentHeight() - layout->height()
+            - (logicalCount - rows) * pitch) < .0001, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(
             qAbs(scrollBar->property("size").toReal()
                  - layout->height() / layout->contentHeight()) < 0.0001,

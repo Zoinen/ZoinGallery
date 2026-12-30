@@ -61,10 +61,13 @@ QtObject {
             const suppressAnimation = panel.viewportUpdateSuppressAnimation
             panel.viewportUpdateEnsuresCursor = false
             panel.viewportUpdateSuppressAnimation = false
-            if (ensureCursor)
-                panel.ensureCurrentVisible(!suppressAnimation)
-            else
+            if (ensureCursor) {
+                // Session navigation (e.g. quick search) has no arrow
+                // direction. Use the nearest row for a Details reveal.
+                panel.ensureCurrentVisible(!suppressAnimation, 0)
+            } else {
                 panel.restoreScrollOrEnsureCursor()
+            }
         }
     }
 

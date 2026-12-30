@@ -162,6 +162,8 @@ BrickItem {
     // Keep component reads scalar: a rect read from QML creates a GC wrapper,
     // including a notify connection for referenced value types.
     readonly property bool compactPreview: detailsMode || columnsMode
+    readonly property bool detailsCells: detailsMode
+        || (columnsMode && panelRoot.fileFieldPresentationHelper.striped)
     readonly property bool nativePreviewValid: previewWidth > 0 && previewHeight > 0
     readonly property bool useMasonryPreview: masonryMode && nativePreviewValid
         && (isImage || visualModel.isVideo)
@@ -172,7 +174,7 @@ BrickItem {
                 - 2 * panelRoot.metrics.detailsIconVerticalPadding
                 + panelRoot.detailsIconSlotSize - panelRoot.detailsIconSize)
                 * renderDpr) / renderDpr)
-        if (detailsMode && panelRoot.fileFieldPresentationHelper.nameWidth
+        if (detailsCells && panelRoot.fileFieldPresentationHelper.nameWidth
                 < extent + panelRoot.detailsRowInset + panelRoot.detailsRowSpacing)
             return 0
         return extent
@@ -180,7 +182,7 @@ BrickItem {
     readonly property real effectivePreviewX: {
         if (!compactPreview)
             return useMasonryPreview ? previewX : cellHorizontalInset
-        if (detailsMode)
+        if (detailsCells)
             return panelRoot.fileFieldPresentationHelper.nameX
                 + Math.round(panelRoot.detailsRowInset * renderDpr) / renderDpr
         const originX = iconSceneOrigin.x
@@ -280,7 +282,7 @@ BrickItem {
         entry: entry
         shaderThumbnail: entry.masonryMode || entry.gridMode
         activePresentation: entry.viewIndex >= 0
-            && (!entry.detailsMode || entry.compactPreviewExtent > 0)
+            && (!entry.detailsCells || entry.compactPreviewExtent > 0)
             && entry.visualGeometryReady && !entry.visualIdentityChanging
             && (!entry.folderPreviewRequested
             || entry.visualModel.folderPreviewState !== 2)
@@ -300,7 +302,7 @@ BrickItem {
                 && (entry.visualModel.folderPreviewState === 2 || entry.folderPreviewActive))
             anchors.fill: parent
             asynchronous: false
-            sourceComponent: entry.detailsMode ? entry.panelRoot.entryVisualFactories.details
+            sourceComponent: entry.detailsCells ? entry.panelRoot.entryVisualFactories.details
                              : entry.columnsMode ? entry.panelRoot.entryVisualFactories.columns
                              : entry.gridMode ? entry.panelRoot.entryVisualFactories.grid
                              : entry.iconsMode ? entry.panelRoot.entryVisualFactories.icons

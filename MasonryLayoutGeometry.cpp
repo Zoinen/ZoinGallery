@@ -97,6 +97,39 @@ qreal MasonryLayout::columnStride() const {
     return fixedLayoutPlan().cellWidth;
 }
 
+qreal MasonryLayout::groupHeaderTopSpacing() const {
+    return ZoinGallery::GridMetrics(devicePixelRatio()).snap(8);
+}
+
+qreal MasonryLayout::alignedDetailsOffset(qreal offset, int direction) const {
+    if (offset <= 0)
+        return 0;
+    const qreal pitch = fixedLayoutPlan().extent;
+    constexpr qreal epsilon = 1e-6;
+    const auto snap = [&](qreal origin) {
+        const qreal row = (offset - origin) / pitch;
+        const qreal aligned = direction < 0 ? std::floor(row + epsilon)
+            : direction > 0 ? std::ceil(row - epsilon) : std::round(row);
+        return origin + aligned * pitch;
+    };
+    if (!groupingActive())
+        return snap(0);
+
+    // Each section starts a new row sequence. Once pinned, the heading
+    // loses its top gap and the first complete file sits just below it.
+    const auto next = std::upper_bound(
+        _groupSections.cbegin(), _groupSections.cend(), offset,
+        [](qreal y, const GroupSection &section) { return y < section.offset; });
+    if (next == _groupSections.cbegin())
+        return snap(0); // Ungrouped prefix, e.g. the parent directory.
+    const auto &section = *(next - 1);
+    const qreal origin = section.offset + groupHeaderTopSpacing();
+    if (offset < origin - epsilon)
+        return direction > 0 && offset > section.offset + epsilon
+            ? origin : section.offset;
+    return qMin(section.offset + section.extent, snap(origin));
+}
+
 int MasonryLayout::maximumWindowTopIndex() const {
     if (_presentationMode != Columns) {
         return 0;

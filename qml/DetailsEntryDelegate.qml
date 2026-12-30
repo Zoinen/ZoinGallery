@@ -10,6 +10,13 @@ Item {
     readonly property real paintedHeight: height
     readonly property var presentation: entry.panelRoot.fileFieldPresentationHelper
     readonly property real nameEnd: presentation.nameX + presentation.nameWidth
+    readonly property string displayName: entry.isFolder && presentation.nameColumn?.uppercaseDirs
+        ? entry.displayBaseName.toUpperCase() : entry.displayBaseName
+    readonly property int stripe: presentation.striped
+        ? Math.max(0, Math.round(entry.x / Math.max(1, presentation.detailsContentWidth()))) : 0
+    function fieldKey(column) {
+        return column.stripeFields?.[stripe] || column.presetField
+    }
 
     // MasonryLayout aligns the viewport and brick edges in C++. These local
     // calculations are independent of scrolling and host/panel placement.
@@ -65,10 +72,12 @@ Item {
                      : content.nameEnd)
                     - baseNameText.x
                     - content.entry.panelRoot.detailsRowSpacing))
-            text: content.entry.panelRoot.quickSearchFormatter.styledText(
+            text: (content.presentation.nameColumn?.mark
+                   ? (content.entry.selected && content.displayName !== ".." ? "√ " : "  ") : "")
+                  + content.entry.panelRoot.quickSearchFormatter.styledText(
                       content.entry.panelRoot.separateFileExtensions || content.presentation.hasExtensionColumn
-                          ? content.entry.displayBaseName
-                          : content.entry.displayBaseName
+                          ? content.displayName
+                          : content.displayName
                             + (content.entry.displayExtension !== ""
                                ? "." + content.entry.displayExtension : ""),
                       content.entry.entryId, 0)
@@ -149,6 +158,8 @@ Item {
                     if (fieldId === "extension")
                         return content.entry.displayExtension
                     const fields = content.entry.visualModel.displayFields
+                    if (column.presetField)
+                        return fields[content.fieldKey(column)] ?? ""
                     if (fieldId === "modified")
                         return fields.mtimeText || ""
                     if (fieldId === "attributes")
@@ -179,7 +190,9 @@ Item {
                 - content.entry.panelRoot.detailsHeaderCellInset * 2))
             y: content.snap((parent.height - height) / 2)
             height: content.snap(implicitHeight)
-            text: content.entry.displaySize
+            text: content.presentation.sizeColumn?.presetField
+                  ? (content.entry.visualModel.displayFields[content.fieldKey(content.presentation.sizeColumn)]
+                     ?? content.entry.displaySize) : content.entry.displaySize
             elide: Text.ElideRight
             color: content.entry.itemMetadataColor
             horizontalAlignment: Text.AlignRight

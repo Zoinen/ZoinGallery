@@ -715,10 +715,39 @@ QtObject {
         }
 
         targetIndex = panel.visibleNavigationIndex(targetIndex, direction > 0)
+        if (presentationMode === "details") {
+            // Commit the same page we hit-tested. An edge reveal followed
+            // by a relative scroll would apply the page distance twice.
+            moveCursorWithSelection(targetIndex, togglePrevious,
+                                    !hitEdge, deferCursorCommit, true)
+            const target = detailsKeyboardTarget(pageContentY,
+                    galleryLayout.indexGeometry(targetIndex))
+            animatePanelScrollTo(target, false, true)
+            if (hitEdge || Math.abs(target - pageContentY) > 0.000001)
+                resetCurrentItemCenterY(targetIndex)
+            return targetIndex
+        }
         moveCursorWithSelection(targetIndex, togglePrevious,
                                 !hitEdge, deferCursorCommit, !hitEdge)
         scrollBy(direction * deltaY, false, true, direction)
         return targetIndex
+    }
+
+    function detailsKeyboardTarget(offset, geometry) {
+        // A wheel, scrollbar or restored position can leave a partial first
+        // row even when the new cursor is already visible. Start at the
+        // nearest whole row, then reveal whichever edge actually needs it.
+        const aligned = galleryLayout.alignedDetailsOffset(offset, 0)
+        const pinned = galleryLayout.groupForIndex(controller.currentIndex) >= 0
+                ? galleryLayout.groupHeaderHeight - galleryLayout.groupHeaderTopSpacing
+                : 0
+        const top = geometry.y - pinned
+        const bottom = geometry.y + geometry.height - galleryLayout.height
+        if (aligned > top)
+            return galleryLayout.alignedDetailsOffset(top, -1)
+        if (aligned < bottom)
+            return galleryLayout.alignedDetailsOffset(bottom, 1)
+        return aligned
     }
 
     function ensureCurrentVisible(animateScroll, keyboardRevealDirection,
@@ -743,7 +772,13 @@ QtObject {
         if (geometry.width <= 0 || geometry.height <= 0)
             return
         let targetY = -1
-        if (presentationMode === "columns") {
+        if (presentationMode === "details" && Number.isFinite(keyboardRevealDirection)) {
+            const target = edgeNavigation && controller.currentIndex === 0
+                    ? 0 : detailsKeyboardTarget(galleryLayout.contentY, geometry)
+            if (panelScrollAnimation.running
+                    || Math.abs(target - galleryLayout.contentY) > 0.000001)
+                targetY = target
+        } else if (presentationMode === "columns") {
             if (geometry.x < galleryLayout.contentY)
                 targetY = geometry.x
             else if (geometry.x + geometry.width
@@ -774,7 +809,7 @@ QtObject {
             }
             return
         }
-        if (!edgeDirection)
+        if (presentationMode === "columns")
             targetY = keyboardAlignedContentY(targetY, keyboardRevealDirection)
         targetY = Math.max(0, Math.min(maximum, targetY))
         const compactRows = presentationMode === "columns"

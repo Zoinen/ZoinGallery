@@ -44,6 +44,7 @@ class MasonryLayout : public QQuickItem {
     Q_PROPERTY(QVariantList groupHeaderGeometries READ groupHeaderGeometries NOTIFY groupHeaderGeometriesChanged)
     Q_PROPERTY(QVariantList visibleGroupHeaderGeometries READ visibleGroupHeaderGeometries NOTIFY groupHeaderGeometriesChanged)
     Q_PROPERTY(qreal groupHeaderHeight READ groupHeaderHeight WRITE setGroupHeaderHeight NOTIFY groupHeaderHeightChanged)
+    Q_PROPERTY(qreal groupHeaderTopSpacing READ groupHeaderTopSpacing NOTIFY devicePixelRatioChanged)
     Q_PROPERTY(QVariantList groups READ groups WRITE setGroups NOTIFY groupsChanged)
     Q_PROPERTY(QString groupStateKey READ groupStateKey WRITE setGroupStateKey
                NOTIFY groupStateKeyChanged)
@@ -187,6 +188,7 @@ public:
     // the layout-owned value keeps keyboard viewport quantization on the same
     // device-pixel lattice as delegate geometry.
     Q_INVOKABLE qreal columnStride() const;
+    Q_INVOKABLE qreal alignedDetailsOffset(qreal offset, int direction) const;
 
     Q_INVOKABLE void preserveCurrentItemPositionForNextModelReset();
     Q_INVOKABLE void reReadAndDecodeThumbnails();
@@ -228,6 +230,7 @@ public:
     QVariantList groupHeaderGeometries() const;
     QVariantList visibleGroupHeaderGeometries() const;
     qreal groupHeaderHeight() const;
+    qreal groupHeaderTopSpacing() const;
     void setGroupHeaderHeight(qreal height);
     QVariantList groups() const;
     void setGroups(const QVariantList &groups);

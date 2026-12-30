@@ -889,6 +889,7 @@ if(BUILD_TESTING)
             viewportAndBricksStayOnPhysicalPixelGridAt175Percent
             detailsTextColumnsRespectEmbeddedInsetsAt175Percent
             detailsRowsLeaveScrollbarGutterAt175Percent
+            detailsKeyboardAlignsVisibleRows
             detailsFileFieldLeavesStayOnPhysicalPixelGridAt175Percent)
     set_tests_properties(MasonryDetailsFileFieldsPixelGridTest PROPERTIES
         ENVIRONMENT

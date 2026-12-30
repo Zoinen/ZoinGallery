@@ -17,10 +17,8 @@ Item {
     property var navigationHandler: null
     property var pathInputHandler: null
     property var textContextMenuHandler: null
-    // Embedded hosts may display a friendly path title (for example an iOS
-    // device name) while navigation still needs the filesystem's canonical
-    // path. When set, this property supplies that canonical path without
-    // changing the breadcrumb text shown to the user.
+    // The editor and click targets use the host's canonical address.
+    // Child chips keep the display names supplied in text.
     property string navigationPath: ""
     // Count from the current directory so abbreviated roots and friendly
     // device names never have to be interpreted as filesystem addresses.
@@ -40,9 +38,9 @@ Item {
         const folder = collapsiblePart.childAt(local.x, local.y)
         return folder && folder.splitIndex >= 0 ? repeater.count - folder.splitIndex - 1 : -1
     }
-    // A host may name the root without changing its canonical address or
-    // the segment indices used by child breadcrumb navigation.
-    property string rootBreadcrumbLabel: ""
+    // A friendly panel title may omit the scheme. Prefer the navigation
+    // address for its chip, preserving the scheme's original spelling.
+    property string rootBreadcrumbLabel: uriScheme(navigationPath) || uriScheme(normalizedText)
     // Keep the standalone control's original appearance by default while
     // allowing embedded hosts to share their own chrome and content grid.
     property bool backgroundOnHoverOnly: false
@@ -87,9 +85,13 @@ Item {
         isNetworkDrive ? normalizedText.slice(2) : normalizedText
     // Keep URI schemes as one root button: splitting :// creates an empty
     // breadcrumb and loses the root's navigation address.
+    function uriScheme(path) {
+        const match = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(path)
+        return match ? match[1] : ""
+    }
     function uriPrefix(path) {
-        const match = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(path)
-        return match ? match[0] : ""
+        const scheme = uriScheme(path)
+        return scheme ? scheme + "://" : ""
     }
     property var breadcrumbs: {
         const prefix = uriPrefix(normalizedText)

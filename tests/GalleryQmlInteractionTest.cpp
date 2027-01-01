@@ -565,6 +565,29 @@ private slots:
         QCOMPARE(resetSpy.count(), 4);
     }
 
+    void compactStaticFilesReplaceIconsWithoutClearingTheRenderer() {
+        GalleryDelegateItem item;
+        item.setPresentationMode(2);
+        QVariantMap file{{"valid", true}, {"entryId", "first"},
+                         {"iconPath", "qrc:/first.svg"}};
+        item.setVisualRow(file);
+        QSignalSpy resets(&item, SIGNAL(visualIdentityChangingChanged()));
+        QVERIFY(resets.isValid());
+        file["entryId"] = "second";
+        file["iconPath"] = "qrc:/second.svg";
+        item.setVisualRow(file);
+        QCOMPARE(item.iconPath(), QStringLiteral("qrc:/second.svg"));
+        QVERIFY(resets.isEmpty());
+        file["entryId"] = "photo";
+        file["imageIdUrl"] = "image://fixture/photo";
+        item.setVisualRow(file);
+        QCOMPARE(resets.count(), 2);
+        file["entryId"] = "third";
+        file.remove("imageIdUrl");
+        item.setVisualRow(file);
+        QCOMPARE(resets.count(), 4);
+    }
+
     void recycledDelegateClearsPreviewBeforeIdentityChanges() {
         GalleryDelegateItem item;
         QVERIFY2(item.metaObject()->indexOfProperty("visualIdentityChanging") >= 0,

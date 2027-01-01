@@ -113,7 +113,10 @@ Item {
                 borderColor: "#aacc77ee"
             }
             objectName: "folderPreviewGridLoader"
-            asynchronous: true
+            // A restored model can already supply the decoded thumbnails.
+            // Incubating its grid would paint an empty folder for one frame.
+            // New previews still build asynchronously while the provider runs.
+            asynchronous: !preview.childModel || !preview.childModel.hasPublishedThumbnails
             active: preview.entry.folderPreviewRequested && Boolean(preview.childModel)
                 && preview.entry.masonryGeometryReady
             x: frame.x + preview.snap(2)

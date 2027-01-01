@@ -81,7 +81,10 @@ void MasonryLayout::updateVisualSnapshotForIndex(int index) {
     if (!item) {
         return;
     }
-    item->setVisualRow(visualSnapshotForIndex(index));
+    const auto changes = item->setVisualRow(visualSnapshotForIndex(index));
+    // A name change on a fixed grid doesn't require a new layout pass.
+    if (_presentationMode == Grid && (changes & BrickVisualRow::IdentityChange))
+        updateGridCaption(*brick, item);
     item->setProperty(
         DelegateVisualRevisionProperty,
         QVariant::fromValue(brick->modelVisualRevision));
@@ -547,6 +550,7 @@ void MasonryLayout::onModelAboutToBeReset() {
     _resetSlotDelegate = delegateComponent(_presentationMode);
     _resetSlotViewport = _viewport;
     _resetSlotReusePending = _model && _resetSlotDelegate && _viewport;
+    _resetChangesPath = _preparedResetViewportPending;
     QSet<BrickItem *> retainedItems;
     if (_resetSlotReusePending) {
         _resetSlotItems.reserve(_activeBrickIndexes.size());
@@ -648,13 +652,16 @@ bool MasonryLayout::resetSlotLayoutMatches() const {
     return true;
 }
 
-void MasonryLayout::releaseResetSlotItems(bool keepVisualSnapshots) {
+void MasonryLayout::releaseResetSlotItems(bool keepVisualSnapshots, bool useSceneCulling) {
     for (BrickItem *item : std::as_const(_resetSlotItems)) {
         if (!item) {
             continue;
         }
         item->stopGeometryAnimation();
-        item->setVisible(false);
+        if (useSceneCulling && item->nativeCullingAvailable())
+            item->setSceneVisible(false);
+        else
+            item->setVisible(false);
         if (!keepVisualSnapshots) {
             item->setVisualRow({});
         }

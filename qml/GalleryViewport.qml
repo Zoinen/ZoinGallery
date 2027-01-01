@@ -364,7 +364,10 @@ Item {
             // Native reflow has already preserved the row anchor. Publish its
             // new offset before a queued content-height update restores the
             // previous layout's numeric scroll position.
-            if (galleryLayout.presentationMode === GalleryViewportItem.Masonry
+            // Icon captions measured off-thread can also shrink rows above
+            // the cursor. Keep the same leading row across that reflow.
+            if ((galleryLayout.presentationMode === GalleryViewportItem.Masonry
+                    || galleryLayout.presentationMode === GalleryViewportItem.Icons)
                     && !panel.panelScrollAnimationRunning && !panel.scrollingMode)
                 panel.viewportController.persistCommittedViewport()
         }

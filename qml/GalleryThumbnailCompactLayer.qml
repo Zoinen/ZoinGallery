@@ -39,7 +39,10 @@ Item {
         fillMode: Image.PreserveAspectFit
         verticalAlignment: layer.entry.iconsMode ? Image.AlignBottom : Image.AlignVCenter
         asynchronous: false
-        cache: false
+        // Managed IDs identify immutable, already decoded thumbnails. The
+        // rounding query separates the physical sizes of their compact rasters.
+        cache: source.toString().startsWith("image://")
+            && source.toString().includes("/zg-thumb-")
         retainWhileLoading: layer.activePresentation && readyEntryId === layer.entry.entryId
         smooth: true
         visible: source.toString() !== ""

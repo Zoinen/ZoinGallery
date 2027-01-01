@@ -194,11 +194,21 @@ void ExternalDirectoryPreviews::synchronize() {
         if (it.value()->demanded) continue;
         inactive.append(it.key());
     }
-    const auto evict = [this](QList<QString> &ids, int limit) {
-        std::sort(ids.begin(), ids.end(), [this](const QString &a, const QString &b) { return _records.value(a)->touched < _records.value(b)->touched; });
-        while (ids.size() > limit) retire(ids.takeFirst());
-    };
-    evict(inactive, _cacheMode == 0 ? 0 : 32);
+    const int limit = _cacheMode == 0 ? 0 : 32;
+    if (inactive.size() <= limit) return;
+    // The lightweight snapshot already records an empty result. Prefer
+    // retaining child models that can paint a preview on the return frame.
+    // Keep the same bound and least-recently-used order within each class.
+    if (limit) {
+        std::sort(inactive.begin(), inactive.end(), [this](const QString &a, const QString &b) {
+            const auto &left = *_records.value(a);
+            const auto &right = *_records.value(b);
+            const bool emptyLeft = left.state == DirectoryPreviewState::Empty;
+            const bool emptyRight = right.state == DirectoryPreviewState::Empty;
+            return emptyLeft != emptyRight ? emptyLeft : left.touched < right.touched;
+        });
+    }
+    while (inactive.size() > limit) retire(inactive.takeFirst());
 }
 
 void ExternalDirectoryPreviews::publish(const QString &id) {

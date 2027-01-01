@@ -97,8 +97,59 @@ qreal MasonryLayout::columnStride() const {
     return fixedLayoutPlan().cellWidth;
 }
 
+qreal MasonryLayout::columnViewportWidth() const {
+    // Both insets and the pixels left over from dividing the canvas are
+    // outside the file columns. No part of the next column belongs there.
+    const auto plan = fixedLayoutPlan();
+    return plan.cellWidth * plan.columns;
+}
+
 qreal MasonryLayout::groupHeaderTopSpacing() const {
     return ZoinGallery::GridMetrics(devicePixelRatio()).snap(8);
+}
+
+qreal MasonryLayout::pathViewportOffset(qreal offset, int cursorIndex) const {
+    // Center on the nearest whole row. Use the same origin for the first
+    // synchronous layout and for a later authoritative cursor or saved offset.
+    const qreal maximum = maximumContentOffset();
+    if (_presentationMode == Details)
+        return qBound<qreal>(0, alignedDetailsOffset(offset, 0), maximum);
+    offset = qBound<qreal>(0, offset, maximum);
+    if (_presentationMode == Columns) {
+        const qreal stride = columnStride();
+        return stride > 0 ? qBound<qreal>(0, qRound(offset / stride) * stride, maximum) : offset;
+    }
+    if (groupingActive() || maximum <= 0 || height() <= 0)
+        return offset;
+
+    // Tile rows can have different heights. Pick the nearest real row start
+    // that leaves the cursor fully visible. At the end of the catalog the
+    // scroll limit can make that impossible, so keep the cursor in view.
+    const QRectF cursor = indexGeometry(cursorIndex);
+    if (!cursor.isValid() || cursor.height() > height())
+        return offset;
+    const qreal first = qBound<qreal>(0, cursor.bottom() - height(), maximum);
+    const qreal last = qBound<qreal>(first, cursor.top(), maximum);
+    if (offset < first - .001 || offset > last + .001)
+        offset = qBound(first, cursor.center().y() - height() / 2, last);
+    if (offset <= 0)
+        return 0;
+
+    qreal best = offset;
+    qreal distance = height() + 1;
+    const auto rows = indexesForVerticalRange(first, last + .001);
+    for (const int index : rows) {
+        const auto rect = indexGeometry(index);
+        if (!rect.isValid())
+            continue;
+        const qreal top = index == 0 ? 0 : rect.top();
+        const qreal delta = qAbs(top - offset);
+        if (top >= first - .001 && top <= last + .001 && delta < distance) {
+            distance = delta;
+            best = top;
+        }
+    }
+    return qBound<qreal>(0, best, maximum);
 }
 
 qreal MasonryLayout::alignedDetailsOffset(qreal offset, int direction) const {
@@ -346,8 +397,7 @@ void MasonryLayout::applyIconCaptionGeometry(
     if (brick.iconLabelPresentationMode != Icons
         || brick.iconLabelStyleRevision != _iconCaptionStyleRevision
         || brick.iconLabelNameHash != nameHash || brick.iconLabelWidth != labelWidth) {
-        ZoinGallery::GalleryIconTextMeasurer measurer(_iconLabelFont);
-        brick.iconLabelText = measurer.layout(sourceText, labelWidth).text;
+        brick.iconLabelText = fittedCaption(sourceText, labelWidth);
         brick.iconLabelStyleRevision = _iconCaptionStyleRevision;
         brick.iconLabelNameHash = nameHash;
         brick.iconLabelWidth = labelWidth;
@@ -670,10 +720,16 @@ QList<int> MasonryLayout::indexesForHorizontalRange(
     if (_presentationMode != Columns) {
         return {};
     }
+    // The geometry index includes touching edges. Only materialize cells
+    // with a nonempty intersection, including during a partial scroll.
+    if (right < left)
+        std::swap(left, right);
+    constexpr qreal epsilon = 1e-6;
+    if (right - left > 2 * epsilon) {
+        left += epsilon;
+        right -= epsilon;
+    }
     if (groupingActive()) {
-        if (right < left) {
-            std::swap(left, right);
-        }
         QList<int> result;
         const auto plan = fixedLayoutPlan();
         const int count = logicalBrickCount();

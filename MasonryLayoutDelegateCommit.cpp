@@ -1,7 +1,6 @@
 #include "MasonryLayout.h"
 
 #include "GalleryPixelGrid.h"
-#include "GalleryIconTextMeasurer.h"
 #include "GalleryViewportMotion.h"
 
 #include <ZoinGallery/MediaTimingTrace.h>
@@ -20,6 +19,9 @@ constexpr char DelegateCatalogGenerationProperty[] =
 constexpr char DelegateVisualRevisionProperty[] =
     "_zoinGalleryVisualRevision";
 constexpr int RetainedVectorSceneLimit = 16;
+// Limit new QML trees per transition. Rebind the remaining slots in place.
+constexpr int MasonryPhotoSlotsPerReset = 4;
+constexpr int ViewportSlotsPerReset = 8;
 }
 
 struct MasonryLayout::DelegateCommitContext
@@ -45,6 +47,9 @@ struct MasonryLayout::DelegateCommitContext
     int createdOrPoppedCount = 0;
     int retainedSlotCount = 0;
     int retainedSpareCount = 0;
+    bool canSeparatePhotos = false;
+    bool separatePages = false;
+    QHash<int, BrickItem *> matchedSpares;
     int oldActiveCount = 0;
     int overlappingActiveCount = 0;
     int retainedActiveCount = 0;
@@ -169,12 +174,25 @@ bool MasonryLayout::prepareDelegateRow(
     if (!brick.item) {
         const quintptr delegateKey = reinterpret_cast<quintptr>(
             delegateComponent(_presentationMode));
-        BrickItem *retained = _resetSlotItems.take(index);
-        if (!retained && _resetSlotReusePending && keepsResetSpares()) {
+        BrickItem *slotAtIndex = _resetSlotItems.value(index);
+        BrickItem *retained = context->matchedSpares.take(index);
+        const bool keepSpares = _resetSlotReusePending && keepsResetSpares();
+        // A spare for this file already has its geometry and visual snapshot.
+        // Keep the outgoing row available for the trip back.
+        if (!retained && keepSpares && !context->separatePages && (!slotAtIndex
+                || slotAtIndex->entryId() != brick.modelIdentity)) {
             retained = _delegatePool.findFree(delegateKey, brick.modelIdentity);
-            context->retainedSpareCount += retained != nullptr;
         }
-        if (!retained && !_resetSlotItems.isEmpty()) {
+        context->retainedSpareCount += retained != nullptr;
+        const bool separatePhoto = context->canSeparatePhotos
+            && brick.modelIsImage && !brick.modelIsFolder && slotAtIndex && slotAtIndex->isFolder()
+            && context->createdOrPoppedCount < MasonryPhotoSlotsPerReset;
+        const bool separate = separatePhoto || (context->separatePages
+            && context->createdOrPoppedCount < ViewportSlotsPerReset
+            && (!slotAtIndex || slotAtIndex->entryId() != brick.modelIdentity));
+        if (!retained && !separate)
+            retained = _resetSlotItems.take(index);
+        if (!retained && !separate && !_resetSlotItems.isEmpty()) {
             auto slot = _resetSlotItems.begin();
             const int previousRow = slot.key();
             retained = slot.value();
@@ -356,27 +374,30 @@ void MasonryLayout::bindDelegateRowVisual(
     }
 }
 
+void MasonryLayout::updateGridCaption(MasonryBrick &brick, BrickItem *item)
+{
+    const QString text = item->property("effectiveDisplayName").toString();
+    const size_t nameHash = qHash(text);
+    const qreal width = cellCaptionWidth(brick.geometry());
+    if (brick.iconLabelPresentationMode != Grid
+        || brick.iconLabelStyleRevision != _iconCaptionStyleRevision
+        || brick.iconLabelNameHash != nameHash || brick.iconLabelWidth != width) {
+        brick.iconLabelText = fittedCaption(text, width);
+        brick.iconLabelPresentationMode = Grid;
+        brick.iconLabelStyleRevision = _iconCaptionStyleRevision;
+        brick.iconLabelNameHash = nameHash;
+        brick.iconLabelWidth = width;
+        ++_iconCaptionMeasurementCount;
+    }
+    item->setIconLabelText(brick.iconLabelText);
+}
+
 void MasonryLayout::applyDelegateRowLayout(
     DelegateRowCommit *row, bool animate, DelegateCommitContext *context)
 {
     row->item->setRowColumn(row->brick->row, row->brick->column);
     if (_presentationMode == Grid) {
-        auto &brick = *row->brick;
-        const QString text = row->item->property("effectiveDisplayName").toString();
-        const size_t nameHash = qHash(text);
-        const qreal width = cellCaptionWidth(brick.geometry());
-        if (brick.iconLabelPresentationMode != Grid
-            || brick.iconLabelStyleRevision != _iconCaptionStyleRevision
-            || brick.iconLabelNameHash != nameHash || brick.iconLabelWidth != width) {
-            ZoinGallery::GalleryIconTextMeasurer measurer(_iconLabelFont, true);
-            brick.iconLabelText = measurer.layout(text, width, 2).text;
-            brick.iconLabelPresentationMode = Grid;
-            brick.iconLabelStyleRevision = _iconCaptionStyleRevision;
-            brick.iconLabelNameHash = nameHash;
-            brick.iconLabelWidth = width;
-            ++_iconCaptionMeasurementCount;
-        }
-        row->item->setIconLabelText(brick.iconLabelText);
+        updateGridCaption(*row->brick, row->item);
     } else {
         row->item->setIconLabelText(row->brick->iconLabelText);
     }
@@ -487,7 +508,9 @@ void MasonryLayout::updateRetainedVectorScenes()
 void MasonryLayout::releaseUnclaimedDelegates(
     DelegateCommitContext *context)
 {
-    releaseResetSlotItems(keepsResetSpares());
+    for (auto *item : std::as_const(context->matchedSpares))
+        _delegatePool.release(item);
+    releaseResetSlotItems(keepsResetSpares(), context->separatePages);
     for (BrickItem *item : std::as_const(context->itemsToHide)) {
         item->setRetainSceneWhenHidden(false);
         if (_presentationMode == Masonry && !_containedPreview
@@ -650,6 +673,38 @@ void MasonryLayout::updateProperties(bool animate)
         && !_visualSnapshotRefresh && !_presentationModeCommitInProgress
         && _delegateLayoutRevision == layoutRevision;
     retireInactiveDelegates(delegateIndexSet, &context);
+    // Rebuilding a Masonry photo as a folder also changes its aspect ratio,
+    // caption and shader. Keep a few separate slots even for short folders.
+    context.canSeparatePhotos = _resetSlotReusePending && keepsResetSpares()
+        && _presentationMode == Masonry && _resetSlotItems.size() <= ResetSpareLimit
+        && logicalBrickCount() < _resetSlotItems.size();
+    if (_resetSlotReusePending) {
+        // Unvisited folders opening at the same origin can reuse positions.
+        // On return, a shifted viewport or a dense page benefits from keeping
+        // records for the outgoing rows as well. Never size by catalog length.
+        const int pageSize = qMax(_resetSlotItems.size(), delegateIndexes.size());
+        const bool shifted = _resetSlotItems.contains(0) != delegateIndexSet.contains(0);
+        context.separatePages = keepsResetSpares() && _resetChangesPath
+            && qMin(_resetSlotItems.size(), delegateIndexes.size()) > ViewportSlotsPerReset
+            && pageSize <= MaxViewportSpares
+            && (_preparedResetViewportRestoresOffset || shifted || pageSize > ResetSpareLimit);
+        _viewportSpareLimit = context.separatePages
+            ? qMax(ResetSpareLimit, pageSize) : ResetSpareLimit;
+    }
+    if (context.separatePages && _delegatePool.transientFreeCount()) {
+        // Claim exact matches first. Otherwise an inserted row can take a
+        // spare that a later row needs, cascading through the whole viewport.
+        // The normal bind still reads the fresh snapshot for every match.
+        const quintptr key = reinterpret_cast<quintptr>(delegateComponent(_presentationMode));
+        for (const int index : delegateIndexes) {
+            const auto *brick = brickAt(index);
+            if (!brick || brick->item) continue;
+            if (auto *item = _delegatePool.findFree(key, brick->modelIdentity)) {
+                _delegatePool.adopt(item);
+                context.matchedSpares.insert(index, item);
+            }
+        }
+    }
     for (const int index : delegateIndexes) {
         if (reusePrepared && isMotionDelegatePrepared(index)) {
             auto *item = brickAt(index)->item;

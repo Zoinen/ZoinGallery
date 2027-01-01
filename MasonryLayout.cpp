@@ -454,14 +454,14 @@ bool MasonryLayout::applyPreparedResetViewport() {
         const QRectF geometry = indexGeometry(_currentIndex);
         if (geometry.isValid() && !geometry.isEmpty()) {
             if (_presentationMode == Columns) {
-                target = geometry.center().x() - width() / 2.0;
+                target = geometry.center().x() - columnViewportWidth() / 2.0;
             }
             else {
                 target = geometry.center().y() - height() / 2.0;
             }
         }
     }
-    _contentY = qBound<qreal>(0, target, maximumContentOffset());
+    _contentY = pathViewportOffset(target, _currentIndex);
     // Refresh the anchor even if the numerical offset did not change.
     // Caption measurements and later sparse pages must reflow from the
     // incoming row, never from the outgoing folder's clipped top item.

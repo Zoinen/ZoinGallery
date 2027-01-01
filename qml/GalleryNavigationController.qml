@@ -779,11 +779,19 @@ QtObject {
                     || Math.abs(target - galleryLayout.contentY) > 0.000001)
                 targetY = target
         } else if (presentationMode === "columns") {
+            const span = galleryLayout.columnViewportWidth()
             if (geometry.x < galleryLayout.contentY)
                 targetY = geometry.x
             else if (geometry.x + geometry.width
-                     > galleryLayout.contentY + galleryLayout.width)
-                targetY = geometry.x + geometry.width - galleryLayout.width
+                     > galleryLayout.contentY + span + 0.000001)
+                targetY = geometry.x + geometry.width - span
+        }
+        else if (!shouldAnimate && keyboardRevealDirection === 0 && !edgeNavigation
+                 && !panel.groupDescriptors.length) {
+            const target = galleryLayout.pathViewportOffset(galleryLayout.contentY,
+                                                           controller.currentIndex)
+            if (Math.abs(target - galleryLayout.contentY) > 0.000001)
+                targetY = target
         }
         else if (geometry.y < galleryLayout.contentY)
             targetY = geometry.y

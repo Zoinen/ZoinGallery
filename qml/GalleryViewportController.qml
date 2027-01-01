@@ -605,7 +605,7 @@ QtObject {
                                                : geometry.height)
         const viewportLeading = galleryLayout.contentY
         const viewportTrailing = viewportLeading
-                + (horizontal ? galleryLayout.width : galleryLayout.height)
+                + (horizontal ? galleryLayout.columnViewportWidth() : galleryLayout.height)
         const cursorVisible = geometry.width > 0 && geometry.height > 0
                 && leading < viewportTrailing && trailing > viewportLeading
         // A rewrap during Loader construction can precede cursor placement.
@@ -695,7 +695,9 @@ QtObject {
                 // loadSavedState(): reveal the authoritative cursor in the
                 // first rendered frame, without making the old viewport
                 // animate down to it.
-                ensureCurrentVisible(false)
+                // As with a search result, restoring a different cursor has
+                // no arrow direction. Reveal it at a whole Details row.
+                ensureCurrentVisible(false, 0)
             } else {
                 // Zero is a real saved viewport, not a sentinel for "missing".
                 // In particular, a user may scroll to the top while keeping a
@@ -711,7 +713,7 @@ QtObject {
             // First entry into Gallery has no saved viewport either. Initial
             // positioning is restoration, not user navigation, and therefore
             // must be instantaneous.
-            ensureCurrentVisible(false)
+            ensureCurrentVisible(false, 0)
         } else if (viewportCursor === "") {
             // Adopt legacy/programmatically supplied offsets so a later
             // cursor change while this Loader is absent can be detected.
@@ -757,14 +759,11 @@ QtObject {
         }
         const horizontal = presentationMode === "columns"
         const viewportExtent = horizontal
-                ? galleryLayout.width : galleryLayout.height
+                ? galleryLayout.columnViewportWidth() : galleryLayout.height
         const itemCenter = horizontal
                 ? geometry.x + geometry.width / 2
                 : geometry.y + geometry.height / 2
-        const contentExtent = galleryLayout.contentHeight
-        const maximum = Math.max(0, contentExtent - viewportExtent)
-        const target = Math.max(0, Math.min(
-                    maximum, itemCenter - viewportExtent / 2))
+        const target = galleryLayout.pathViewportOffset(itemCenter - viewportExtent / 2, index)
         setPanelContentY(target, true)
         pathViewportPlacementTimer.stop()
         pathViewportPlacementPending = false
@@ -787,11 +786,12 @@ QtObject {
             return false
         if (galleryLayout.height <= 0)
             return false
-        const maximum = Math.max(
-                    0, galleryLayout.contentHeight - galleryLayout.height)
-        const target = Math.max(
-                    0, Math.min(maximum, controller.panelScrollOffset))
+        const target = galleryLayout.pathViewportOffset(controller.panelScrollOffset, controller.currentIndex)
         setPanelContentY(target, false)
+        // A subsequent layout reset restores the stored offset again. Keep
+        // its cursor identity until that pass has checked for a new cursor.
+        if (presentationMode === "details")
+            controller.panelScrollOffset = target
         pathViewportPlacementTimer.stop()
         pathViewportPlacementPending = false
         panel.visualCursorIndex = controller.currentIndex

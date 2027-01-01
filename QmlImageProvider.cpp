@@ -22,14 +22,18 @@ QImage roundThumbnail(QImage image, QStringView geometry, bool preserveAspect) {
 
     const QSizeF bounds = preserveAspect
         ? QSizeF(image.size()).scaled(slot, Qt::KeepAspectRatio) : QSizeF(slot);
-    // Keep existing resolution when possible. Tiny originals need enough
-    // samples for the mask to survive scaling. Whole multiples preserve the
-    // intrinsic aspect ratio of the thumbnails shown with PreserveAspectFit.
+    // Tiny originals need enough samples for the mask to survive scaling.
+    // Enlarge by whole multiples to preserve their aspect ratio.
     const int fitScale = preserveAspect
         ? qMax(1, qCeil(qMin(128.0, bounds.width()) / image.width())) : 1;
-    const QSize raster = preserveAspect ? image.size() * fitScale
+    QSize raster = preserveAspect ? image.size() * fitScale
         : QSize(qMax(image.width(), qMin(slot.width(), 128)),
                 qMax(image.height(), qMin(slot.height(), 128)));
+    // A compact icon can use a full document preview. Bound the cost of
+    // masking, caching and uploading it to twice the physical size per axis.
+    if (preserveAspect && image.width() > bounds.width() * 2
+        && image.height() > bounds.height() * 2)
+        raster = (bounds * 2).toSize().expandedTo(QSize(1, 1));
     if (raster != image.size())
         image = image.scaled(raster, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     image = std::move(image).convertToFormat(QImage::Format_ARGB32_Premultiplied);

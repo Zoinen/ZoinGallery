@@ -55,6 +55,10 @@ void MasonryLayout::updateSceneBranchBounds() {
 
 void MasonryLayout::updateSceneBranchParent(BrickItem *item) {
     if (!_viewport || !item) return;
+    // A hidden spare is neither painted nor used by viewport motion. Keep
+    // its branch until the next assignment instead of reparenting the entire
+    // subtree twice when a short directory temporarily needs fewer rows.
+    if (item->viewIndex() < 0 && (!item->isVisible() || !item->sceneVisible())) return;
     QQuickItem *parent = _viewport;
     if (_presentationMode == Masonry && !_containedPreview
         && !_sceneBranchesSuspended && item->masonryMode()

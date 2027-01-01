@@ -80,8 +80,10 @@ BrickItem {
             Math.max(0, Math.floor((Math.round(height * renderDpr) - 1) / 2)) / renderDpr,
             Math.round(Math.max(0, panelRoot.metrics.cellVerticalPadding) * renderDpr) / renderDpr)
     }
+    // Native culling keeps the delegate and its geometry. Keep the existing
+    // correction attached when a whole viewport goes into the spare pool.
     readonly property bool iconPixelAlignmentActive:
-        visible && sceneVisible && !geometryAnimationRunning
+        visible && !geometryAnimationRunning
     readonly property bool motionActive:
         geometryAnimationRunning || panelRoot.cursorPixelAlignmentSuspended
     // Compatibility values for embedders; local placement is now owned by the
@@ -282,7 +284,12 @@ BrickItem {
         id: sharedPreview
         entry: entry
         shaderThumbnail: entry.masonryMode || entry.gridMode
-        activePresentation: entry.viewIndex >= 0
+        // Hidden slots can retain static artwork from the immutable thumbnail
+        // cache. Release external URLs and vector renderers on retirement.
+        readonly property bool reusableArtwork: entry.visualModel.valid
+            && !entry.visualModel.isVector && (entry.imageIdUrl === ""
+                || (entry.imageIdUrl.startsWith("image://") && entry.imageIdUrl.includes("/zg-thumb-")))
+        activePresentation: (reusableArtwork || entry.viewIndex >= 0)
             && (!entry.detailsCells || entry.compactPreviewExtent > 0)
             && entry.visualGeometryReady && !entry.visualIdentityChanging
             && (!entry.folderPreviewRequested
@@ -299,7 +306,9 @@ BrickItem {
             id: modeVisual
             objectName: "galleryEntryModeHost-" + entry.viewIndex
             entry: entry
-            active: entry.visualGeometryReady && !(entry.folderPreviewRequested
+            // The geometry guard hides the previous image during a row rebind.
+            // Keep the text layout until a folder preview actually replaces it.
+            active: !(entry.folderPreviewRequested
                 && (entry.visualModel.folderPreviewState === 2 || entry.folderPreviewActive))
             anchors.fill: parent
             asynchronous: false

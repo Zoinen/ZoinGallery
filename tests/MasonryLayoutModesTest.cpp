@@ -174,7 +174,7 @@ private:
 QObject *createPanel(QQuickView &view, QObject *session,
                      const QString &contextName,
                      const QString &initialPresentationMode =
-                         QStringLiteral("masonry")) {
+                         QStringLiteral("masonry"), qreal initialDpr = 1) {
     view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
     view.engine()->rootContext()->setContextProperty(contextName, session);
     auto *component = new QQmlComponent(view.engine(), &view);
@@ -188,10 +188,10 @@ QObject *createPanel(QQuickView &view, QObject *session,
             session: %1
             presentationMode: "%2"
             autoFocus: false
-            devicePixelRatio: 1
+            devicePixelRatio: %3
             debugLayoutZones: false
         }
-    )QML").arg(contextName, initialPresentationMode).toUtf8();
+    )QML").arg(contextName, initialPresentationMode, QString::number(initialDpr)).toUtf8();
     component->setData(source, QUrl(QStringLiteral("inline:ModesPanel.qml")));
     if (component->isLoading()) {
         QSignalSpy statusSpy(component, &QQmlComponent::statusChanged);
@@ -210,6 +210,42 @@ QObject *createPanel(QQuickView &view, QObject *session,
                     component, root);
     view.show();
     return root;
+}
+
+bool viewportAtRest(QObject *panel, MasonryLayout *layout) {
+    if (panel->property("cursorPixelAlignmentSuspended").toBool()) return false;
+    for (const auto &index : layout->visibleIndexes()) {
+        auto *tile = layout->itemForIndex(index.toInt());
+        if (tile && tile->property("geometryAnimationRunning").toBool()) return false;
+    }
+    return true;
+}
+
+bool captionHasInk(const QImage &frame, QQuickItem *text) {
+    const auto dpr = text->window()->devicePixelRatio();
+    const auto target = text->property("color").value<QColor>();
+    const auto rect = QRect((text->mapToScene({}) * dpr).toPoint(),
+                            (text->size() * dpr).toSize()).intersected(frame.rect());
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+        for (int x = rect.left(); x <= rect.right(); ++x) {
+            const auto pixel = frame.pixelColor(x, y);
+            if (qAbs(target.red() - pixel.red()) + qAbs(target.green() - pixel.green())
+                + qAbs(target.blue() - pixel.blue()) < 80) return true;
+        }
+    }
+    return false;
+}
+
+bool configureCaptionFont(QObject *panel) {
+#ifdef Q_OS_WIN
+    // Windows' empty-family fallback can select the bitmap MS Sans Serif
+    // font, which DirectWrite cannot load. Use the same face as the host.
+    return QFontDatabase::addApplicationFont("C:/Windows/Fonts/segoeui.ttf") >= 0
+        && QQmlProperty::write(panel, "metrics.panelFontFamily", QStringLiteral("Segoe UI"));
+#else
+    Q_UNUSED(panel)
+    return true;
+#endif
 }
 
 bool setPanelObjectProperties(QObject *panel, const char *propertyName,
@@ -298,7 +334,7 @@ bool indexIntersectsViewport(const MasonryLayout *layout, int index) {
     constexpr qreal epsilon = 0.51;
     if (layout->presentationMode() == MasonryLayout::Columns) {
         return geometry.right() >= layout->contentY() - epsilon &&
-            geometry.left() <= layout->contentY() + layout->width() + epsilon;
+            geometry.left() <= layout->contentY() + layout->columnCount() * geometry.width() + epsilon;
     }
     return geometry.bottom() >= layout->contentY() - epsilon &&
         geometry.top() <= layout->contentY() + layout->height() + epsilon;
@@ -311,8 +347,8 @@ bool indexHasPaintedAreaInViewport(const MasonryLayout *layout, int index) {
     }
     if (layout->presentationMode() == MasonryLayout::Columns) {
         const qreal left = layout->contentY();
-        const qreal right = left + layout->width();
-        return geometry.left() < right && geometry.right() > left;
+        const qreal right = left + layout->columnCount() * geometry.width();
+        return geometry.left() < right - 1e-6 && geometry.right() > left + 1e-6;
     }
     const qreal top = layout->contentY();
     const qreal bottom = top + layout->height();
@@ -1022,6 +1058,71 @@ private slots:
         std::sort(firstFrameTimes.begin(), firstFrameTimes.end());
         qInfo() << "38-folder first frame p95 ns" << firstFrameTimes[18];
         QVERIFY(firstFrameTimes[18] <= 50000000);
+    }
+
+    void folderPreviewReturnsWithCachedPixels_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"grid", "icons", "masonry"})
+            QTest::newRow(mode) << QString::fromLatin1(mode);
+    }
+
+    void folderPreviewReturnsWithCachedPixels() {
+        QFETCH(QString, mode);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("photo.png");
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(path));
+        QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
+        auto provider = QSharedPointer<DirectoryPreviewFixture>::create();
+        provider->imagePath = path;
+        provider->names = {"photo.png"};
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        options.directoryPreviewProvider = provider;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("folder-return");
+        const QVariantList folders{previewFolder(0)};
+        QVERIFY(session->applyExternalCatalog(folders, 1, {{"currentPath", "/year"}}));
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(
+            view, session, "returnSession", mode, view.devicePixelRatio()));
+        QVERIFY(panel);
+        panel->setProperty("listView", false);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        const auto imageReady = [&] {
+            auto *image = findVisualItem(panel, "folderPreviewImage-0");
+            return visibleInScene(image) && image->property("status").toInt() == 1
+                && image->width() > 0 && image->height() > 0;
+        };
+        QTRY_VERIFY(imageReady());
+        // Reuse the tile for another entry. An empty catalog can leave the
+        // complete folder grid in the delegate pool and miss this regression.
+        QVERIFY(session->applyExternalCatalog({catalogEntry(0, path)}, 2, {{"currentPath", "/other"}}));
+        QTRY_VERIFY(!findVisualItem(panel, "folderPreviewImage-0"));
+        const auto unblock = qScopeGuard([&] { provider->block = false; });
+        provider->block = true;
+        QVERIFY(session->applyExternalCatalog(folders, 3, {{"currentPath", "/year"}}));
+        // Force the first sync before the incubator gets a second event-loop
+        // turn. Waiting for exposure here would hide a one-frame empty grid.
+        const auto frame = view.grabWindow();
+        QVERIFY(!frame.isNull());
+        QCOMPARE(layout->count(), 1);
+        QVERIFY(imageReady());
+        for (const char *name : {"folderPreviewImage-0", "folderPreviewTitle"}) {
+            auto *leaf = findVisualItem(panel, QString::fromLatin1(name));
+            QVERIFY(visibleInScene(leaf));
+            const QPointF origin = leaf->mapToScene({});
+            const QPointF px = origin * view.devicePixelRatio();
+            QVERIFY2(QLineF(px, px.toPoint()).length() < .001,
+                     qPrintable(QString("%1 at %2,%3").arg(name).arg(px.x()).arg(px.y())));
+            QCOMPARE(leaf->mapToScene({1, 0}) - origin, QPointF(1, 0));
+            QCOMPARE(leaf->mapToScene({0, 1}) - origin, QPointF(0, 1));
+        }
+        auto *leaf = findVisualItem(panel, "folderPreviewImage-0");
+        const auto center = leaf->mapToScene(leaf->boundingRect().center());
+        QCOMPARE(frame.pixelColor((center * view.devicePixelRatio()).toPoint()), QColor(Qt::green));
     }
 
     void folderPreviewReusesLightFrameAcrossImageNavigation() {
@@ -3945,7 +4046,7 @@ private slots:
         const QRectF target = layout->indexGeometry(100);
         const qreal leading = horizontal ? target.left() : target.top();
         const qreal trailing = horizontal ? target.right() : target.bottom();
-        const qreal extent = horizontal ? layout->width() : layout->height();
+        const qreal extent = horizontal ? layout->columnCount() * target.width() : layout->height();
         for (const qreal offset : {leading - extent, leading - extent + .01,
                                    leading, trailing - .01, trailing}) {
             layout->setContentY(offset);
@@ -4915,6 +5016,27 @@ private slots:
         }
     }
 
+    void fittedCaptionsFollowFontWidthAndWrappingMode() {
+        MasonryLayout layout;
+        QFont font = QGuiApplication::font();
+        const QString name = QStringLiteral("Длинное имя с пробелами ").repeated(5) + ".pdf";
+        for (int size : {13, 18}) {
+            font.setPixelSize(size);
+            layout.setIconLabelFont(font);
+            QVERIFY(layout._fittedCaptions.isEmpty());
+            for (int width : {78, 125}) {
+                for (auto mode : {MasonryLayout::Grid, MasonryLayout::Icons}) {
+                    layout.setPresentationMode(mode);
+                    const bool grid = mode == MasonryLayout::Grid;
+                    const auto expected = ZoinGallery::GalleryIconTextMeasurer(font, grid)
+                        .layout(name, width, grid ? 2 : 4).text;
+                    QCOMPARE(layout.fittedCaption(name, width), expected);
+                    QCOMPARE(layout.fittedCaption(name, width), expected);
+                }
+            }
+        }
+    }
+
     void iconCaptionMeasurementScalesToTenThousandEntries() {
         QFont font = QGuiApplication::font();
         font.setPixelSize(13);
@@ -4968,11 +5090,13 @@ private slots:
         QVERIFY(session);
         QVERIFY(session->applyExternalCatalog(catalog, 1));
 
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
         QObject *panel = createPanel(
             view, session, QStringLiteral("variableIconRowsSession"),
-            QStringLiteral("icons"));
+            QStringLiteral("icons"), view.devicePixelRatio());
         QVERIFY(panel);
-        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        QVERIFY(configureCaptionFont(panel));
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
         panel->setProperty("density", 96.0);
         auto *layout = panel->findChild<MasonryLayout *>(
             QStringLiteral("galleryViewportItem"));
@@ -5033,7 +5157,12 @@ private slots:
         QCOMPARE(fallbackIcon->size(), fallbackIcon->parentItem()->size());
         QCOMPARE(fallbackIcon->property("verticalAlignment").toInt(), int(Qt::AlignBottom));
         const QSize rasterSize = fallbackIcon->property("sourceSize").toSize();
-        QCOMPARE(rasterSize.width(), rasterSize.height());
+        // The default file SVG keeps one dimension unspecified for its
+        // intrinsic aspect ratio. Provider rasters have a square canvas.
+        QTRY_COMPARE(fallbackIcon->property("status").toInt(), 1);
+        const QUrl source = fallbackIcon->property("source").toUrl();
+        QVERIFY(!source.isEmpty());
+        QCOMPARE(rasterSize.height(), source.scheme() == "image" ? rasterSize.width() : 0);
         QCOMPARE(rasterSize.width(), qRound(qMax(fallbackIcon->width(), fallbackIcon->height())));
         QVERIFY(!backdrop->property("enabledForPresentation").toBool());
         QVERIFY(!backdrop->isVisible());
@@ -5086,20 +5215,28 @@ private slots:
                  layout->indexGeometry(layout->count() - 1).bottom()
                      + layout->paddingBottom());
 
+        // The density change starts during polish, after the layout already
+        // reports its new count. Inspect the rendered, settled coordinates.
+        QTRY_VERIFY_WITH_TIMEOUT(viewportAtRest(panel, layout), 3000);
+        const QImage capture = view.grabWindow();
+        QVERIFY(!capture.isNull());
         const qreal dpr = view.devicePixelRatio();
         for (auto *leaf : {longLabel, shortLabel, sameRowShortLabel, fallbackIcon}) {
             const QPointF origin = leaf->mapToScene(QPointF());
-            QVERIFY(qAbs(origin.x() * dpr - qRound(origin.x() * dpr)) < 0.001);
-            QVERIFY(qAbs(origin.y() * dpr - qRound(origin.y() * dpr)) < 0.001);
+            const auto location = QStringLiteral("%1 physical origin %2,%3 at DPR %4")
+                .arg(leaf->objectName()).arg(origin.x() * dpr).arg(origin.y() * dpr).arg(dpr);
+            QVERIFY2(qAbs(origin.x() * dpr - qRound(origin.x() * dpr)) < 0.001
+                     && qAbs(origin.y() * dpr - qRound(origin.y() * dpr)) < 0.001,
+                     qPrintable(location));
             QCOMPARE(leaf->mapToScene(QPointF(1, 0)) - origin, QPointF(1, 0));
             QCOMPARE(leaf->mapToScene(QPointF(0, 1)) - origin, QPointF(0, 1));
             QVERIFY(qAbs(leaf->width() * dpr - qRound(leaf->width() * dpr)) < 0.001);
             QVERIFY(qAbs(leaf->height() * dpr - qRound(leaf->height() * dpr)) < 0.001);
         }
-        const QImage capture = view.grabWindow();
-        QVERIFY(!capture.isNull());
         if (qEnvironmentVariableIsSet("F4_ICONS_ROW_CAPTURE"))
             QVERIFY(capture.save(qEnvironmentVariable("F4_ICONS_ROW_CAPTURE")));
+        for (auto *label : {longLabel, shortLabel, sameRowShortLabel})
+            QVERIFY2(captionHasInk(capture, label), qPrintable(label->objectName()));
 
         // Grid remains equal-height even with wrapped labels.
         panel->setProperty("presentationMode", QStringLiteral("grid"));
@@ -5108,6 +5245,36 @@ private slots:
         QCOMPARE(layout->indexGeometry(0).height(), layout->density());
         QCOMPARE(layout->indexGeometry(2).height(), layout->density());
 
+        runtime->shutdown();
+    }
+
+    void returningToIconsReusesFittedLineCounts() {
+        QQuickView view;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("icon-return");
+        auto parent = prefixedCatalog("parent", 3);
+        auto longRow = parent.last().toMap();
+        longRow["name"] = QStringLiteral("Long filename with spaces ").repeated(8);
+        parent.last() = longRow;
+        QVERIFY(session->applyExternalCatalog(parent, 1, {{"currentPath", "C:/parent"}}));
+        auto *panel = createPanel(view, session, "iconReturnSession", "icons", view.devicePixelRatio());
+        QVERIFY(panel);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QTRY_VERIFY(layout->itemForIndex(2));
+        const auto lines = layout->_iconCaptionLineCounts;
+        QCOMPARE(lines.size(), 3);
+        QCOMPARE(int(lines.back()), 4);
+        QVERIFY(session->applyExternalCatalog(prefixedCatalog("child", 10), 2,
+            {{"currentPath", "C:/parent/child"}}));
+        QTRY_COMPARE(layout->count(), 10);
+        const auto before = layout->iconCaptionMeasurementCount();
+        QVERIFY(session->applyExternalCatalog(parent, 3, {{"currentPath", "C:/parent"}}));
+        QTRY_COMPARE(layout->count(), 3);
+        QCOMPARE(layout->_iconCaptionLineCounts, lines);
+        QCOMPARE(layout->iconCaptionMeasurementCount(), before);
         runtime->shutdown();
     }
 
@@ -5326,15 +5493,7 @@ private slots:
         const qreal bottom = thumbnail->mapToItem(layout->itemForIndex(0), QPointF(0, thumbnail->height())).y();
         QVERIFY(qAbs(bottom - (layout->indexPreviewGeometry(0).bottom()
                               - layout->indexGeometry(0).top())) <= 1 / view.devicePixelRatio());
-        const auto settled = [&] {
-            if (panel->property("cursorPixelAlignmentSuspended").toBool()) return false;
-            for (const auto &index : layout->visibleIndexes()) {
-                auto *tile = layout->itemForIndex(index.toInt());
-                if (tile && tile->property("geometryAnimationRunning").toBool()) return false;
-            }
-            return true;
-        };
-        QTRY_VERIFY_WITH_TIMEOUT(settled(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(viewportAtRest(panel, layout), 3000);
         for (auto *leaf : {label, frame, thumbnail}) {
             const QPointF origin = leaf->mapToScene(QPointF());
             const qreal dpr = view.devicePixelRatio();
@@ -5885,8 +6044,11 @@ private slots:
         auto *session = runtime->createExternalSession("grid-caption-cache");
         auto catalog = plainCatalog(80);
         QVERIFY(session->applyExternalCatalog(catalog, 1));
-        auto *panel = createPanel(view, session, "gridCaptionCacheSession", "grid");
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
+        auto *panel = createPanel(view, session, "gridCaptionCacheSession", "grid", view.devicePixelRatio());
         QVERIFY(panel);
+        QVERIFY(configureCaptionFont(panel));
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
         auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
         QVERIFY(layout);
         QTRY_VERIFY(layout->iconCaptionMeasurementCount() > 0);
@@ -5910,6 +6072,22 @@ private slots:
         auto *label = panel->findChild<QQuickItem *>("galleryGridLabel-0");
         QVERIFY(label);
         QVERIFY(label->property("text").toString().contains("renamed"));
+        layout->setContentY(0);
+        QTRY_VERIFY_WITH_TIMEOUT(viewportAtRest(panel, layout), 3000);
+        const auto frame = view.grabWindow();
+        QVERIFY(!frame.isNull());
+        if (qEnvironmentVariableIsSet("F4_GRID_CAPTION_CAPTURE"))
+            QVERIFY(frame.save(qEnvironmentVariable("F4_GRID_CAPTION_CAPTURE")));
+        QVERIFY(label->isVisible());
+        QVERIFY(captionHasInk(frame, label));
+        const auto origin = label->mapToScene(QPointF());
+        const auto physical = origin * view.devicePixelRatio();
+        QVERIFY2(qAbs(physical.x() - qRound(physical.x())) < 0.001
+                 && qAbs(physical.y() - qRound(physical.y())) < 0.001,
+                 qPrintable(QStringLiteral("galleryGridLabel-0 physical origin %1,%2")
+                            .arg(physical.x()).arg(physical.y())));
+        QCOMPARE(label->mapToScene(QPointF(1, 0)) - origin, QPointF(1, 0));
+        QCOMPARE(label->mapToScene(QPointF(0, 1)) - origin, QPointF(0, 1));
         runtime->shutdown();
     }
 
@@ -12228,7 +12406,7 @@ private slots:
         options.persistentCache = false;
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
         auto *session = runtime->createExternalSession(QStringLiteral("columns-pixel-grid"));
-        QVERIFY(session->applyExternalCatalog(plainCatalog(80), 1));
+        QVERIFY(session->applyExternalCatalog(plainCatalog(180), 1));
         auto *panel = createPanel(view, session, QStringLiteral("columnsPixelSession"), QStringLiteral("columns"));
         QVERIFY(panel);
         auto *item = qobject_cast<QQuickItem *>(panel);
@@ -12302,8 +12480,32 @@ private slots:
             };
             visit(visit,item);
             QVERIFY(checked > columns);
+            const int rows = layout->rowsPerColumn();
+            const int capacity = rows * columns;
+            QCOMPARE(layout->contentY(), 0.0);
+            const qreal right = layout->paddingLeft() + columns * layout->columnStride();
+            QVERIFY(right < layout->width());
+            const qreal y = layout->indexGeometry(0).center().y();
+            QCOMPARE(layout->indexAtViewport(right - 1 / dpr, y), capacity - rows);
+            const auto visible = layout->visibleIndexes();
+            QVERIFY2(visible.size() == capacity,
+                qPrintable(QString("expected %1 cells, got %2, right edge at %3 physical px")
+                    .arg(capacity).arg(visible.size()).arg(right * dpr)));
+            QVERIFY(!layout->indexIntersectsViewport(capacity));
+            QCOMPARE(layout->indexAtViewport(right + 1 / dpr, y), -1);
+            QVERIFY(layout->indexesInViewportRect(right + 1 / dpr, 0,
+                layout->width() - right, layout->height()).isEmpty());
+            const auto capture = view.grabWindow();
+            QVERIFY(!capture.isNull());
             if (qEnvironmentVariableIsSet("F4_COLUMNS_CAPTURE"))
-                QVERIFY(view.grabWindow().save(qEnvironmentVariable("F4_COLUMNS_CAPTURE")+QString::number(columns)+".png"));
+                QVERIFY(capture.save(qEnvironmentVariable("F4_COLUMNS_CAPTURE")+QString::number(columns)+".png"));
+            // A genuine partial scroll still exposes the next stripe.
+            layout->setContentY(layout->columnStride() / 2);
+            QTRY_VERIFY(layout->visibleIndexes().contains(capacity));
+            layout->setContentY(layout->columnStride());
+            QTRY_COMPARE(layout->visibleIndexes().size(), capacity);
+            QCOMPARE(layout->visibleIndexes().first().toInt(), rows);
+            layout->setContentY(0);
         }
     }
 
@@ -12420,6 +12622,94 @@ private slots:
         for (int y = 0; y < crop.height(); ++y)
             for (int x = 0; x < crop.width(); ++x)
                 QCOMPARE(crop.pixelColor(x, y), (x + y) % 2 ? background : ink);
+    }
+
+    void reusedFileDoesNotQueueTintedFolderArtwork_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("grid") << QStringLiteral("grid");
+        QTest::newRow("icons") << QStringLiteral("icons");
+        QTest::newRow("columns") << QStringLiteral("columns");
+        QTest::newRow("details") << QStringLiteral("details");
+    }
+
+    void reusedFileDoesNotQueueTintedFolderArtwork() {
+        QFETCH(QString, mode);
+        QQuickView view;
+        // Windows can otherwise initially place the test on another monitor
+        // with a different scale from the pre-exposure window.
+        view.setPosition(view.screen()->availableGeometry().center() - QPoint(320, 180));
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("file-to-folder-" + mode);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("app.png");
+        QImage art(32, 32, QImage::Format_RGB32);
+        art.fill(Qt::green);
+        QVERIFY(art.save(path));
+        auto file = catalogEntry(0);
+        file["highlightStyle"] = QVariantMap{{"icon", QUrl::fromLocalFile(path).toString()}};
+        QVERIFY(session->applyExternalCatalog({file}, 1));
+        auto *panel = createPanel(view, session, "fileToFolderSession", mode, view.devicePixelRatio());
+        QVERIFY(panel);
+        panel->setProperty("animateLayoutChanges", false);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        QQuickItem *original = nullptr;
+        QTRY_VERIFY((original = findVisualItem(view.contentItem(), "gallerySourceColorIcon-0")));
+        QTRY_COMPARE(original->property("status").toInt(), 1);
+        QVERIFY(original->property("asynchronous").toBool());
+        QSignalSpy requests(original, SIGNAL(sourceChanged(QUrl)));
+        QVERIFY(requests.isValid());
+
+        const QString url = QStringLiteral("qrc:/ZoinGallery/resources/FolderIcon.svg");
+        auto folder = catalogEntry(0);
+        folder["entryId"] = "folder";
+        folder["name"] = "folder";
+        folder["isDir"] = true;
+        folder["highlightStyle"] = QVariantMap{{"icon", url}, {"tintIcon", true}};
+        QVERIFY(session->applyExternalCatalog({folder}, 2));
+        const QImage first = view.grabWindow();
+        QVERIFY(!first.isNull());
+        auto *icon = findVisualItem(view.contentItem(), "galleryFallbackIcon-0");
+        QVERIFY(icon && visibleInScene(icon));
+        QCOMPARE(icon->property("source").toUrl(), QUrl(url));
+        // The outgoing file renderer can remain alive until the next event
+        // turn. Its asynchronous request would also stall the shared SVG.
+        for (const auto &args : requests)
+            QVERIFY(args.first().toUrl() != QUrl(url));
+        QCOMPARE(icon->property("status").toInt(), 1);
+        const auto dpr = view.devicePixelRatio();
+        const auto origin = icon->mapToScene(QPointF());
+        const auto physical = origin * dpr;
+        if (qEnvironmentVariableIsSet("ZOIN_FOLDER_FIRST_FRAME"))
+            QVERIFY(first.save(qEnvironmentVariable("ZOIN_FOLDER_FIRST_FRAME") + mode + ".png"));
+        const auto center = icon->mapToScene(icon->boundingRect().center()) * dpr;
+        QCOMPARE(first.pixelColor(center.toPoint()), icon->property("effectiveIconColor").value<QColor>());
+        QVERIFY2(qAbs(physical.x() - qRound(physical.x())) < .001
+                 && qAbs(physical.y() - qRound(physical.y())) < .001,
+                 qPrintable(QString("folder origin %1,%2 physical px").arg(physical.x()).arg(physical.y())));
+        QCOMPARE(icon->mapToScene(QPointF(1, 0)) - origin, QPointF(1, 0));
+        QCOMPARE(icon->mapToScene(QPointF(0, 1)) - origin, QPointF(0, 1));
+        if (mode == "columns" || mode == "details") {
+            // The compact file's raster is already in the image cache.
+            // Returning to it must not draw the generic placeholder first.
+            QCoreApplication::processEvents();
+            QVERIFY(session->applyExternalCatalog({file}, 3));
+            const QImage returned = view.grabWindow();
+            auto *restored = findVisualItem(view.contentItem(), "gallerySourceColorIcon-0");
+            QVERIFY(restored && visibleInScene(restored));
+            QCOMPARE(restored->property("status").toInt(), 1);
+            const auto top = restored->mapToScene(QPointF());
+            QVERIFY(qAbs(top.x() * dpr - qRound(top.x() * dpr)) < .001);
+            QVERIFY(qAbs(top.y() * dpr - qRound(top.y() * dpr)) < .001);
+            QCOMPARE(restored->mapToScene(QPointF(1, 0)) - top, QPointF(1, 0));
+            QCOMPARE(restored->mapToScene(QPointF(0, 1)) - top, QPointF(0, 1));
+            const auto point = restored->mapToScene(restored->boundingRect().center()) * dpr;
+            QCOMPARE(returned.pixelColor(point.toPoint()), QColor(Qt::green));
+        }
+        runtime->shutdown();
     }
 
     void nonLucideIconsPreserveTheirSourceColors() {
@@ -12908,6 +13198,8 @@ private slots:
 
     void masonryReusesPaintedTilesAfterReturningFromSmallCatalog() {
         QQuickView view;
+        // Windows can otherwise place a new view on a different-DPI display.
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
         ZoinGallery::RuntimeOptions options;
         options.persistentCache = false;
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
@@ -12920,14 +13212,15 @@ private slots:
                  {"metadataDeferred", true}});
         };
         QVERIFY(apply("child", 64, 1));
-        auto *panel = createPanel(view, session, QStringLiteral("masonryReturnSession"));
+        auto *panel = createPanel(view, session, QStringLiteral("masonryReturnSession"),
+                                  QStringLiteral("masonry"), view.devicePixelRatio());
         QVERIFY(panel);
-        QVERIFY(panel->setProperty("devicePixelRatio", view.devicePixelRatio()));
         panel->setProperty("animateLayoutChanges", false);
         panel->setProperty("showCursor", false);
         auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
         QVERIFY(layout);
         QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(panel->property("devicePixelRatio").toReal(), view.devicePixelRatio());
         QTRY_VERIFY(layout->visibleIndexes().size() > 6);
         QList<QPointer<QQuickItem>> originalTiles;
         for (const QVariant &visibleIndex : layout->visibleIndexes()) {
@@ -12964,7 +13257,7 @@ private slots:
                 const QPointF origin = leaf->mapToItem(view.contentItem(), QPointF());
                 for (qreal physical : {origin.x() * dpr, origin.y() * dpr}) {
                     QVERIFY2(qAbs(physical - qRound(physical)) < 0.01,
-                             qPrintable(QStringLiteral("%1 physical=%2").arg(leaf->objectName()).arg(physical)));
+                             qPrintable(QStringLiteral("%1 physical=%2 DPR=%3").arg(leaf->objectName()).arg(physical).arg(dpr)));
                 }
                 QCOMPARE(leaf->mapToItem(view.contentItem(), QPointF(1, 0)) - origin, QPointF(1, 0));
                 QCOMPARE(leaf->mapToItem(view.contentItem(), QPointF(0, 1)) - origin, QPointF(0, 1));
@@ -12978,6 +13271,68 @@ private slots:
         runtime->shutdown();
     }
 
+    void fileFolderRoundTripKeepsRowContent_data() {
+        smallDirectoryRoundTripReusesViewport_data();
+    }
+
+    void fileFolderRoundTripKeepsRowContent() {
+        QFETCH(QString, mode);
+        QQuickView view;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("file-folder");
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const auto path = files.filePath("photo.png");
+        QImage pixels(160, 120, QImage::Format_RGB32);
+        pixels.fill(QColor("#c71e73"));
+        QVERIFY(pixels.save(path));
+        const QVariantList photo{catalogEntry(0, path)};
+        auto folder = catalogEntry(0);
+        folder["entryId"] = "folder";
+        folder["name"] = "folder";
+        folder["isDir"] = true;
+        folder["highlightStyle"] = QVariantMap{
+            {"icon", "qrc:/ZoinGallery/resources/FolderIcon.svg"}, {"tintIcon", true}};
+        QVERIFY(session->applyExternalCatalog(photo, 1));
+        auto *panel = createPanel(view, session, "fileFolderSession", mode);
+        QVERIFY(panel);
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        panel->setProperty("animateLayoutChanges", false);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QQuickItem *host = nullptr;
+        QTRY_VERIFY((host = findVisualItem(view.contentItem(), "galleryEntryModeHost-0")));
+        QPointer<QQuickItem> content = host->property("item").value<QQuickItem *>();
+        QVERIFY(content);
+        QPointer<QQuickItem> image;
+        QTRY_VERIFY((image = findVisualItem(view.contentItem(), "galleryThumbnailImage-0")));
+        QTRY_COMPARE(image->property("status").toInt(), 1);
+        for (int revision = 2; revision <= 5; ++revision) {
+            const bool directory = revision % 2 == 0;
+            QVERIFY(session->applyExternalCatalog(directory ? QVariantList{folder} : photo, revision));
+            QCoreApplication::processEvents();
+            auto *current = findVisualItem(view.contentItem(), "galleryEntryModeHost-0");
+            QVERIFY(current);
+            auto *entry = current->property("entry").value<QObject *>();
+            QVERIFY(entry);
+            QCOMPARE(entry->property("isFolder").toBool(), directory);
+            QVERIFY(content);
+            QCOMPARE(current->property("item").value<QQuickItem *>(), content.data());
+            QVERIFY(image);
+            if (directory) {
+                QVERIFY(image->property("source").toUrl().isEmpty());
+                QVERIFY(image->objectName().isEmpty());
+                QVERIFY(!entry->property("thumbnailReady").toBool());
+            } else {
+                QTRY_COMPARE(findVisualItem(view.contentItem(), "galleryThumbnailImage-0"), image.data());
+                QTRY_COMPARE(image->property("status").toInt(), 1);
+                QVERIFY(entry->property("thumbnailReady").toBool());
+            }
+        }
+        runtime->shutdown();
+    }
+
     void smallDirectoryRoundTripReusesViewport_data() {
         QTest::addColumn<QString>("mode");
         for (const char *mode : {"details", "columns", "grid", "icons", "masonry"})
@@ -12987,6 +13342,7 @@ private slots:
     void smallDirectoryRoundTripReusesViewport() {
         QFETCH(QString, mode);
         QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
         ZoinGallery::RuntimeOptions options;
         options.persistentCache = false;
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
@@ -13003,11 +13359,12 @@ private slots:
                 {{"currentPath", up ? "C:/" : "C:/Recovery"}, {"metadataDeferred", true}});
         };
         QVERIFY(apply(true, 1));
-        auto *panel = createPanel(view, session, "roundTripSession", mode);
+        auto *panel = createPanel(view, session, "roundTripSession", mode, view.devicePixelRatio());
         QVERIFY(panel);
         auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
         QVERIFY(layout);
         QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(panel->property("devicePixelRatio").toReal(), view.devicePixelRatio());
         QTRY_VERIFY(layout->_delegatePool.liveCount() > 4);
         QPointer<QQuickItem> icon;
         QTRY_VERIFY((icon = findVisualItem(view.contentItem(), "galleryFallbackIcon-3")));
@@ -13056,6 +13413,226 @@ private slots:
             QCOMPARE(icon->mapToScene({1, 0}) - origin, QPointF(1, 0));
             QCOMPARE(icon->mapToScene({0, 1}) - origin, QPointF(0, 1));
             QCOMPARE(iconPixels(), originalPixels);
+        }
+        runtime->shutdown();
+    }
+
+    void returningToCachedNativeIconsDoesNotShowMarkers() {
+        QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        view.engine()->addImageProvider("native-cache", new CompactIconProvider);
+        auto *session = runtime->createExternalSession("cached-native-icons");
+        auto parent = prefixedCatalog("parent", 108);
+        auto child = prefixedCatalog("child", 265);
+        for (auto &value : parent) {
+            auto row = value.toMap();
+            row["isImage"] = false;
+            row["highlightStyle"] = QVariantMap{{"icon", "image://native-cache/file/app?revision=1&version=123"}};
+            value = row;
+        }
+        for (auto &value : child) {
+            auto row = value.toMap();
+            row["isImage"] = false;
+            row["isDir"] = true;
+            row["highlightStyle"] = QVariantMap{
+                {"icon", "qrc:/ZoinGallery/resources/FolderIcon.svg"}, {"tintIcon", true}};
+            value = row;
+        }
+        int revision = 0;
+        const auto apply = [&](bool up) {
+            return session->applyExternalCatalog(up ? parent : child, ++revision,
+                {{"currentPath", up ? "C:/root" : "C:/root/child"}, {"metadataDeferred", true}});
+        };
+        QVERIFY(apply(true));
+        auto *panel = createPanel(view, session, "nativeIconsSession", "columns", view.devicePixelRatio());
+        QVERIFY(panel);
+        panel->setProperty("columnCount", 3);
+        panel->setProperty("animateLayoutChanges", false);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(layout->itemForIndex(1));
+        auto *first = findVisualItem(layout->itemForIndex(1), "gallerySourceColorIcon-1");
+        QVERIFY(first);
+        QTRY_COMPARE(first->property("status").toInt(), 1);
+        bool checkedSpare = false;
+        for (int n = 0; n < 4; ++n) {
+            QPointer<QQuickItem> slot = layout->itemForIndex(1);
+            QPointer<QQuickItem> raster = findVisualItem(slot, "gallerySourceColorIcon-1");
+            QVERIFY(raster);
+            const auto url = raster->property("source").toUrl();
+            session->setPanelViewportCursorEntryId("parent-entry-0");
+            QVERIFY(apply(false));
+            // Let deferred component changes run while parent slots are spare.
+            QTest::qWait(25);
+            if (slot && slot->property("viewIndex").toInt() == -1) {
+                checkedSpare = true;
+                if (slot->isVisible() && !slot->property("sceneVisible").toBool())
+                    QVERIFY(slot->property("iconPixelAlignmentActive").toBool());
+                QVERIFY2(!findVisualItem(slot, "galleryFallbackMarker--1"),
+                         "a hidden slot must not replace its icon with an empty marker");
+                QVERIFY(raster);
+                QCOMPARE(raster->property("source").toUrl(), url);
+                QCOMPARE(raster->property("status").toInt(), 1);
+            }
+            session->setPanelViewportCursorEntryId("child-entry-0");
+            QVERIFY(apply(true));
+            auto *cached = findVisualItem(layout->itemForIndex(1), "gallerySourceColorIcon-1");
+            QVERIFY2(cached, "cached icon was deferred after returning to the parent");
+            const auto frame = view.grabWindow();
+            QVERIFY(!frame.isNull());
+            const auto dpr = view.devicePixelRatio();
+            const auto visible = layout->visibleIndexes();
+            QVERIFY(!visible.isEmpty());
+            for (const auto &index : visible) {
+                const int i = index.toInt();
+                const auto name = QString("gallerySourceColorIcon-%1").arg(i);
+                auto *icon = findVisualItem(layout->itemForIndex(i), name);
+                QVERIFY2(icon && visibleInScene(icon), qPrintable(name));
+                QCOMPARE(icon->property("status").toInt(), 1);
+                const auto origin = icon->mapToScene(QPointF());
+                const auto p = origin * dpr;
+                QVERIFY2(qAbs(p.x() - qRound(p.x())) < .001 && qAbs(p.y() - qRound(p.y())) < .001,
+                         qPrintable(QString("%1 at %2,%3 physical px").arg(name).arg(p.x()).arg(p.y())));
+                QCOMPARE(icon->mapToScene(QPointF(1, 0)) - origin, QPointF(1, 0));
+                QCOMPARE(icon->mapToScene(QPointF(0, 1)) - origin, QPointF(0, 1));
+                const auto center = (icon->mapToScene(icon->boundingRect().center()) * dpr).toPoint();
+                if (frame.rect().contains(center))
+                    QCOMPARE(frame.pixelColor(center), QColor(Qt::white));
+            }
+        }
+        QVERIFY(checkedSpare);
+        runtime->shutdown();
+    }
+
+    void repeatedFullViewportsReuseMatchingRows_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("details") << QStringLiteral("details");
+        QTest::newRow("masonry") << QStringLiteral("masonry");
+    }
+
+    void repeatedFullViewportsReuseMatchingRows() {
+        QFETCH(QString, mode);
+        QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("full-viewport");
+        auto parent = prefixedCatalog("parent", 108);
+        const auto child = prefixedCatalog("child", 265);
+        int revision = 0;
+        const auto apply = [&](bool up) {
+            return session->applyExternalCatalog(up ? parent : child, ++revision,
+                {{"currentPath", up ? "C:/root" : "C:/root/child"}, {"metadataDeferred", true}});
+        };
+        QVERIFY(apply(true));
+        auto *panel = createPanel(view, session, "fullViewportSession", mode, view.devicePixelRatio());
+        QVERIFY(panel);
+        panel->setProperty("animateLayoutChanges", false);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(panel->property("devicePixelRatio").toReal(), view.devicePixelRatio());
+        QTRY_VERIFY(layout->itemForIndex(1));
+        for (int i = 0; i < 5; ++i) {
+            session->setPanelViewportCursorEntryId("parent-entry-0");
+            QVERIFY(apply(false));
+            session->setPanelViewportCursorEntryId("child-entry-0");
+            QVERIFY(apply(true));
+        }
+        QPointer<BrickItem> saved = qobject_cast<BrickItem *>(layout->itemForIndex(1));
+        QVERIFY(saved);
+        QCOMPARE(saved->entryId(), QStringLiteral("parent-entry-1"));
+        QVERIFY(apply(false));
+        QVERIFY(saved && !visibleInScene(saved));
+        QCOMPARE(saved->viewIndex(), -1);
+        QVERIFY(!saved->property("model").value<ImageFile *>());
+        QVERIFY(layout->_delegatePool.transientFreeCount() <= MasonryLayout::ResetSpareLimit);
+
+        // A new first row cannot steal the spare for a later matching entry.
+        // Even a reused ID must display the latest values on the first frame.
+        auto first = parent[0].toMap();
+        first["entryId"] = "replacement";
+        parent[0] = first;
+        auto changed = parent[1].toMap();
+        changed["name"] = "renamed.txt";
+        parent[1] = changed;
+        QVERIFY(apply(true));
+        QVERIFY(saved && visibleInScene(saved));
+        QCOMPARE(layout->itemForIndex(1), saved.data());
+        QCOMPARE(saved->property("effectiveDisplayName").toString(), QStringLiteral("renamed.txt"));
+        QCOMPARE(layout->itemForIndex(0)->property("entryId").toString(), QStringLiteral("replacement"));
+        QVERIFY(layout->_delegatePool.transientFreeCount() <= MasonryLayout::ResetSpareLimit);
+        runtime->shutdown();
+    }
+
+    void masonryRoundTripKeepsPhotoSlotsBounded() {
+        QQuickView view;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("photo-slots");
+        QVariantList parent, photos;
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        QImage pixels(90, 120, QImage::Format_RGB32);
+        pixels.fill(Qt::magenta);
+        for (int i = 0; i < 12; ++i) {
+            auto folder = catalogEntry(i);
+            folder["entryId"] = QString("folder-%1").arg(i);
+            folder["isDir"] = true;
+            parent << folder;
+            if (i < 7) {
+                const auto path = files.filePath(QString("photo-%1.png").arg(i));
+                QVERIFY(pixels.save(path));
+                photos << catalogEntry(i, path);
+            }
+        }
+        const auto apply = [&](bool child, int revision) {
+            return session->applyExternalCatalog(child ? photos : parent, revision,
+                {{"currentPath", child ? "C:/tmp" : "C:/"}, {"metadataDeferred", true}});
+        };
+        QVERIFY(apply(false, 1));
+        auto *panel = createPanel(view, session, "photoSlotsSession", "masonry");
+        QVERIFY(panel);
+        panel->setProperty("animateLayoutChanges", false);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_COMPARE(layout->_delegatePool.liveCount(), parent.size());
+        QPointer<BrickItem> folder = qobject_cast<BrickItem *>(layout->itemForIndex(0));
+        QVERIFY(folder);
+        QPointer<QQuickItem> photo;
+        const auto slotsInUse = [&] {
+            return layout->_delegatePool.liveCount() + layout->_delegatePool.transientFreeCount();
+        };
+        for (int revision = 2; revision <= 12; revision += 2) {
+            // The software backend can replace the initial native branch on
+            // first display. Parking must preserve the current parent.
+            QVERIFY(folder);
+            const QPointer<QQuickItem> branch = folder->parentItem();
+            QVERIFY(branch);
+            QVERIFY(apply(true, revision));
+            QTRY_COMPARE(layout->_delegatePool.liveCount(), photos.size());
+            if (revision == 2) {
+                photo = layout->itemForIndex(0);
+                QVERIFY(slotsInUse() < parent.size() + photos.size());
+            }
+            QVERIFY(photo && folder && photo != folder.data());
+            QCOMPARE(layout->itemForIndex(0), photo.data());
+            QCOMPARE(folder->viewIndex(), -1);
+            QVERIFY(!folder->isVisible());
+            QVERIFY(!folder->property("model").value<ImageFile *>());
+            QCOMPARE(folder->parentItem(), branch.data());
+            QVERIFY(apply(false, revision + 1));
+            QTRY_COMPARE(layout->itemForIndex(0), folder.data());
+            QCOMPARE(folder->entryId(), QStringLiteral("folder-0"));
+            QVERIFY(photo && !photo->isVisible());
+            QVERIFY(slotsInUse() <= parent.size() + photos.size());
         }
         runtime->shutdown();
     }
@@ -13720,16 +14297,23 @@ private slots:
             slot->property("model").value<ImageFile *>();
         QVERIFY(previewFacade);
 
-        // Rows 0..63 retain their stable ids but receive authoritative page
-        // objects. The old facade must survive this synchronous notification
-        // and the visible slot must already point at the replacement when the
-        // call returns.
-        QVERIFY(session->applyExternalCatalogRows(firstPage, 1));
+        // An identical page must retain its facade. Change an actual input
+        // while keeping the stable ID to exercise synchronous replacement.
+        QVERIFY(session->applyExternalCatalogRows(preview, 1));
+        QCOMPARE(slot->property("model").value<ImageFile *>(), previewFacade.data());
+        auto changedPage = firstPage;
+        auto changed = changedPage.first().toMap();
+        // Size and timestamps are deferred for this preview.
+        changed["name"] = QStringLiteral("sparse-a-revised.png");
+        changedPage[0] = changed;
+        QVERIFY(session->applyExternalCatalogRows(changedPage, 1));
         QVERIFY(previewFacade);
         ImageFile *pageFacade = slot->property("model").value<ImageFile *>();
         QVERIFY(pageFacade);
         QVERIFY(pageFacade != previewFacade.data());
         QVERIFY(slot->visualFacadeReady());
+        QCOMPARE(slot->displayName(),
+                 QStringLiteral("sparse-a-revised.png"));
         QCOMPARE(slot->visualRow()
                      .value(QStringLiteral("entryId")).toString(),
                  QStringLiteral("sparse-a-entry-0"));

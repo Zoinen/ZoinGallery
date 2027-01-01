@@ -150,9 +150,8 @@ void MasonryLayout::trimFreeDelegatePool() {
     // A small directory must not shrink the pool to the number of rows it
     // contains. Returning to the parent would recreate most of the viewport.
     // Only slots of the current component can remain in the bounded pool.
-    constexpr int spareLimit = 64;
     const int retained = keepsResetSpares()
-        ? spareLimit : qMin(spareLimit, _delegatePool.liveCount());
+        ? _viewportSpareLimit : qMin(ResetSpareLimit, _delegatePool.liveCount());
     _delegatePool.trimSurplus(_presentationModeCommitInProgress
         ? 0 : retained,
         reinterpret_cast<quintptr>(delegateComponent(_presentationMode)));
@@ -187,6 +186,7 @@ void MasonryLayout::setDevicePixelRatio(qreal value) {
         return;
     }
     _devicePixelRatioOverride = normalized;
+    _fittedCaptions.clear();
     emit devicePixelRatioChanged();
     // Every painted brick and the common viewport use the actual pixel grid.
     updatePixelGridOrigin();
@@ -346,8 +346,8 @@ void MasonryLayout::completePresentationModeChange(
                 if (currentGeometry.left() < targetY) {
                     targetY = currentGeometry.left();
                 }
-                else if (currentGeometry.right() > targetY + width()) {
-                    targetY = currentGeometry.right() - width();
+                else if (currentGeometry.right() > targetY + columnViewportWidth()) {
+                    targetY = currentGeometry.right() - columnViewportWidth();
                 }
             }
             else if (previousCurrentWasVisible) {
@@ -698,7 +698,7 @@ QVariantList MasonryLayout::visibleGroupHeaderGeometries() const {
         groupHeaderGeometryVector();
     const bool horizontal = _presentationMode == Columns;
     const qreal start = _contentY;
-    const qreal end = start + viewportExtent();
+    const qreal end = start + (horizontal ? columnViewportWidth() : height());
     const auto first = std::lower_bound(
         headers.cbegin(), headers.cend(), start,
         [horizontal](const ZoinGallery::GalleryGroupHeader &header,
@@ -1371,6 +1371,11 @@ void MasonryLayout::updateCurrentImageIndex() {
 }
 
 void MasonryLayout::setCurrentIndex(int newCurrentIndex) {
+    // The path signal may precede the destination cursor inside one catalog
+    // transaction. Measure and place the incoming viewport around that cursor
+    // even if the previous model would still clamp it to a different row.
+    if (_preparedResetViewportPending && newCurrentIndex >= 0)
+        _preparedResetCursorIndex = newCurrentIndex;
     const int rowCount = _model ? _model->rowCount() : 0;
     newCurrentIndex = rowCount > 0
         ? qMin(qMax(0, newCurrentIndex), rowCount - 1)

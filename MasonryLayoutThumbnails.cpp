@@ -34,7 +34,7 @@ bool isScalableVectorThumbnail(const ImageInfo &info) {
 
 ZoinGallery::GalleryViewportWindow
 MasonryLayout::viewportMaterializationPlan() const {
-    const qreal extent = _presentationMode == Columns ? width() : height();
+    const qreal extent = _presentationMode == Columns ? columnViewportWidth() : height();
     const qreal itemExtent = _presentationMode == Columns
         ? columnStride()
         : _presentationMode == Icons

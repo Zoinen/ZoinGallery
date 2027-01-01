@@ -50,7 +50,9 @@ QtObject {
     }
 
     function matchForEntry(entryId) {
-        if (!entryId)
+        // A new catalog can publish a fresh empty match map. Keep inactive
+        // text and textFormat bindings subscribed only to the shared flag.
+        if (!active || !entryId)
             return null
         let match = externalMatches
                 ? externalMatches[String(entryId)] : null

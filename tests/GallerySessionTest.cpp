@@ -1378,6 +1378,51 @@ private slots:
         QVERIFY(!otherModel->directoryPreviewAvailable(0));
     }
 
+    void emptyFoldersDoNotEvictVisibleDirectoryArtwork() {
+        QQmlEngine engine;
+        auto provider = QSharedPointer<DirectoryPreviewFixture>::create();
+        provider->names = {"photo.png"};
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        options.directoryPreviewProvider = provider;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(&engine, options);
+        auto *session = runtime->createExternalSession("directory-mixed-preview");
+        QVariantList folders;
+        QList<int> rows;
+        for (int i = 0; i < 40; ++i) {
+            folders.append(previewFolder(i));
+            rows.append(i);
+        }
+        QVERIFY(session->applyExternalCatalog(folders, 1));
+        auto *model = qobject_cast<ZoinGallery::ExternalCatalogModel *>(session->model());
+        QVERIFY(model);
+        model->requestDirectoryPreviews({0});
+        QTRY_VERIFY(model->directoryPreviewAvailable(0));
+        QPointer<QAbstractItemModel> withPhoto = model->directoryPreviewModel(0);
+        QVERIFY(withPhoto);
+        provider->names.clear();
+        model->requestDirectoryPreviews(rows);
+        const auto emptyCount = [&] {
+            int count = 0;
+            for (int row : rows) {
+                const auto state = model->data(model->index(row), ZoinGallery::ExternalCatalogModel::VisualSnapshotRole)
+                    .toMap().value("folderPreviewState").toInt();
+                count += state == int(ZoinGallery::DirectoryPreviewState::Empty);
+            }
+            return count;
+        };
+        QTRY_COMPARE(emptyCount(), 39);
+        QVERIFY(session->applyExternalCatalog({}, 2));
+        QTRY_COMPARE(provider->leases.load(), 0);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(withPhoto);
+        QVERIFY(session->applyExternalCatalog(folders, 3));
+        QCOMPARE(model->directoryPreviewModel(0), withPhoto.data());
+        int retained = 0;
+        for (int row : rows) retained += model->directoryPreviewModel(row) != nullptr;
+        QVERIFY(retained <= 32);
+    }
+
     void directoryPreviewDemandFollowsFolderIdentityAcrossReorder() {
         QQmlEngine engine;
         auto provider = QSharedPointer<DirectoryPreviewFixture>::create();
@@ -9405,7 +9450,7 @@ private slots:
                 property alias first: first
                 property alias second: second
                 property alias panel: panel
-                GalleryPanel { id: panel; visible: false; session: factoryTestSession }
+                GalleryPanel { id: panel; width: 640; height: 360; visible: false; session: factoryTestSession }
                 GalleryEntryDelegateBase {
                     id: first; panelRoot: panel; viewIndex: 0; sourceIndex: 0
                     width: 160; height: 120; masonryGeometryReady: true
@@ -9566,7 +9611,7 @@ private slots:
                 width: 176; height: 128
                 property alias entry: entry
                 property alias panel: panel
-                GalleryPanel { id: panel; visible: false; session: stagingTestSession }
+                GalleryPanel { id: panel; width: 640; height: 360; visible: false; session: stagingTestSession }
                 GalleryEntryDelegateBase {
                     id: entry; panelRoot: panel; viewIndex: 0; sourceIndex: 0
                     width: 160; height: 120; masonryGeometryReady: true

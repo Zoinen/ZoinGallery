@@ -27,6 +27,11 @@ QPointF viewportMotionCorrection(QQuickItem *viewport,
 } // namespace
 
 int MasonryLayout::indexAtViewport(qreal x, qreal y) const {
+    if (_presentationMode == Columns) {
+        const qreal left = _paddingLeft + _viewportPixelGridOffset.x();
+        if (x < left || x >= left + columnViewportWidth())
+            return -1;
+    }
     if (_viewport) {
         QPointF point = _viewport->mapFromItem(this, QPointF(x, y));
         if (_presentationMode == Masonry)
@@ -41,6 +46,12 @@ int MasonryLayout::indexAtViewport(qreal x, qreal y) const {
 QVariantList MasonryLayout::indexesInViewportRect(qreal x, qreal y, qreal width, qreal height) const {
     QRectF viewportRect(x, y, width, height);
     viewportRect = viewportRect.normalized();
+    if (_presentationMode == Columns) {
+        viewportRect = viewportRect.intersected(QRectF(
+            _paddingLeft + _viewportPixelGridOffset.x(), 0, columnViewportWidth(), this->height()));
+        if (viewportRect.isEmpty())
+            return {};
+    }
     QRectF contentRect = _presentationMode == Columns
         ? QRectF(viewportRect.x() - _paddingLeft + _contentY,
                  viewportRect.y(), viewportRect.width(), viewportRect.height())
@@ -135,7 +146,8 @@ bool MasonryLayout::indexIntersectsViewport(int index) const {
     }
     // A cell merely touching a clipped edge has no painted area.
     return _presentationMode == Columns
-        ? geometry.left() < _contentY + width() && geometry.right() > _contentY
+        ? geometry.left() < _contentY + columnViewportWidth() - 1e-6
+            && geometry.right() > _contentY + 1e-6
         : geometry.top() < _contentY + height() && geometry.bottom() > _contentY;
 }
 

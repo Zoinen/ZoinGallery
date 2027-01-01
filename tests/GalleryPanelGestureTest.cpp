@@ -8,6 +8,7 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QScreen>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QWheelEvent>
@@ -90,6 +91,28 @@ int firstRowColumnCount(QObject *layout) {
         ++columns;
     }
     return columns;
+}
+
+void verifyCenteredDetails(QQuickView &view, QQuickItem *layout, int cursor) {
+    const qreal dpr = view.devicePixelRatio();
+    const qreal offset = layout->property("contentY").toReal();
+    const QRectF rect = indexGeometry(layout, cursor);
+    QVERIFY(rect.isValid());
+    const qreal centerError = rect.center().y() - offset - layout->height() / 2;
+    QVERIFY(qAbs(centerError) <= rect.height() / 2 + .01);
+    const int top = qRound(offset / rect.height());
+    const qreal topPx = (indexGeometry(layout, top).top() - offset) * dpr;
+    QVERIFY2(qAbs(topPx) < .01, qPrintable(QString("first row offset %1 physical px").arg(topPx)));
+    auto *item = layout->findChild<QQuickItem *>(QString("galleryBaseName-%1").arg(top));
+    QVERIFY(item);
+    const auto origin = item->mapToItem(view.contentItem(), QPointF());
+    const auto physical = origin * dpr;
+    QVERIFY2(qAbs(physical.x() - qRound(physical.x())) < .01,
+             qPrintable(QString("first name x=%1 physical px").arg(physical.x())));
+    QVERIFY2(qAbs(physical.y() - qRound(physical.y())) < .01,
+             qPrintable(QString("first name y=%1 physical px").arg(physical.y())));
+    QCOMPARE(item->mapToItem(view.contentItem(), {1, 0}) - origin, QPointF(1, 0));
+    QCOMPARE(item->mapToItem(view.contentItem(), {0, 1}) - origin, QPointF(0, 1));
 }
 
 bool animationEverRan(const QSignalSpy &spy) {
@@ -855,6 +878,7 @@ private slots:
         }
 
         QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
         view.resize(340, 230);
         view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine());
@@ -872,6 +896,7 @@ private slots:
 
         QObject *panel = createPanel(view);
         QVERIFY(panel);
+        QVERIFY(panel->setProperty("devicePixelRatio", view.devicePixelRatio()));
         panel->setProperty("presentationMode", QStringLiteral("details"));
         panel->setProperty("density", 30.0);
         auto *layout = panel->findChild<QQuickItem *>(
@@ -881,10 +906,12 @@ private slots:
         QVERIFY(layout);
         QVERIFY(scrollAnimation);
         view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(panel->property("devicePixelRatio").toReal(), view.devicePixelRatio());
         QTRY_VERIFY(!panel->property("presentationSwitchPending").toBool());
         QTRY_COMPARE(layout->property("count").toInt(), 80);
 
-        const qreal rememberedFirstContentY = 180;
+        const qreal rememberedFirstContentY = indexGeometry(layout, 6).top() + 3;
         layout->setProperty("contentY", rememberedFirstContentY);
         session->setPanelScrollOffset(rememberedFirstContentY);
         session->setPanelViewportCursorEntryId(QStringLiteral("first-0"));
@@ -918,20 +945,14 @@ private slots:
         QVERIFY(!placementTimer->property("running").toBool());
         QCOMPARE(layout->opacity(), qreal(1));
         QVERIFY(!scrollAnimation->property("running").toBool());
-        const QRectF geometry = indexGeometry(layout, 50);
-        QVERIFY(geometry.isValid());
-        const qreal viewportCenter = layout->property("height").toReal() / 2;
-        const qreal cursorCenter = geometry.center().y()
-            - layout->property("contentY").toReal();
-        QVERIFY(qAbs(cursorCenter - viewportCenter) < 0.51);
+        verifyCenteredDetails(view, layout, 50);
         QVERIFY(qAbs(session->panelScrollOffset()
                      - layout->property("contentY").toReal()) < 0.51);
         QCOMPARE(session->panelViewportCursorEntryId(),
                  QStringLiteral("second-50"));
 
-        // Returning to a directory restores its exact session viewport. The
-        // selected child may change, but the previously visible top remains
-        // stable instead of being centered again.
+        // A remembered viewport keeps the same top row, even with a different
+        // cursor. A partial offset from wheel scrolling snaps to its edge.
         QVERIFY(session->applyExternalCatalog(firstCatalog, 4, {
             {QStringLiteral("currentPath"), QStringLiteral("/first")},
             {QStringLiteral("deferCatalogReady"), true},
@@ -942,10 +963,153 @@ private slots:
         QVERIFY(!panel->property("pathViewportPlacementPending").toBool());
         QCOMPARE(layout->opacity(), qreal(1));
         QVERIFY(qAbs(layout->property("contentY").toReal()
-                     - rememberedFirstContentY) < 0.51);
+                     - indexGeometry(layout, 6).top()) < 0.01);
         QCOMPARE(session->panelViewportCursorEntryId(),
                  QStringLiteral("first-0"));
+        QCOMPARE(session->panelScrollOffset(), layout->property("contentY").toReal());
 
+        // A layout reset can queue a second reveal of the new cursor after
+        // path placement. A bottom-edge reveal must not clip the first row.
+        QVERIFY(invoke(panel, "restoreScrollOrEnsureCursor"));
+        const qreal offset = layout->property("contentY").toReal();
+        const QRectF cursor = indexGeometry(layout, 40);
+        QVERIFY(cursor.bottom() <= offset + layout->height() + .01);
+        QVERIFY(cursor.top() >= offset - .01);
+        const int first = qFloor((offset + .001) / cursor.height());
+        const qreal clipped = (offset - indexGeometry(layout, first).top()) * view.devicePixelRatio();
+        QVERIFY2(qAbs(clipped) < .01, qPrintable(QString("top clipped by %1 physical px").arg(clipped)));
+        QCOMPARE(session->panelViewportCursorEntryId(), QStringLiteral("first-40"));
+        QSignalSpy swaps(&view, &QQuickWindow::frameSwapped);
+        view.update();
+        QTRY_VERIFY(!swaps.isEmpty());
+        QVERIFY(qAbs(layout->property("contentY").toReal() - offset) < .01);
+        QVERIFY(!view.grabWindow().isNull());
+
+        runtime->shutdown();
+    }
+
+    void tilesPathChangeKeepsCompleteTopRow_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<QString>("label");
+        QTest::newRow("grid") << QStringLiteral("grid") << QStringLiteral("galleryGridLabel-");
+        QTest::newRow("masonry") << QStringLiteral("masonry") << QStringLiteral("galleryMasonryLabel-");
+        QTest::newRow("icons") << QStringLiteral("icons") << QStringLiteral("galleryIconsLabel-");
+    }
+
+    void tilesPathChangeKeepsCompleteTopRow() {
+        QFETCH(QString, mode);
+        QFETCH(QString, label);
+        QQuickView view;
+        view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine());
+        QVERIFY(runtime);
+        auto *session = runtime->createExternalSession(QStringLiteral("tiles-path-") + mode);
+        QVERIFY(session);
+        QVariantList catalog;
+        for (int i = 0; i < 180; ++i)
+            catalog.append(folderEntry(QString::number(i), i, QStringLiteral("/parent/folder-%1").arg(i)));
+        const auto up = folderEntry(QStringLiteral("up"), 0, QStringLiteral("/parent/child/.."));
+        QVERIFY(session->applyExternalCatalog({up}, 1, {
+            {QStringLiteral("currentPath"), QStringLiteral("/parent/child")},
+        }));
+        QVERIFY(session->applyExternalState(QStringLiteral("up"), 0, {}, 1));
+        view.engine()->rootContext()->setContextProperty(QStringLiteral("testSession"), session);
+        auto *panel = qobject_cast<QQuickItem *>(createPanel(view));
+        QVERIFY(panel);
+        panel->setSize({560, 484});
+        panel->setProperty("devicePixelRatio", view.devicePixelRatio());
+        panel->setProperty("presentationMode", mode);
+        panel->setProperty("density", 93);
+        auto *layout = panel->findChild<QQuickItem *>(QStringLiteral("galleryViewportItem"));
+        QVERIFY(layout);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(!panel->property("presentationSwitchPending").toBool());
+        QVERIFY(invoke(panel, "beginPresentationStateUpdate", false));
+        QVERIFY(session->applyExternalCatalog(catalog, 2, {
+            {QStringLiteral("currentPath"), QStringLiteral("/parent")},
+            {QStringLiteral("deferCatalogReady"), true},
+        }));
+        QVERIFY(session->applyExternalState(QStringLiteral("93"), 93, {}, 2));
+        session->setExternalCatalogReady(true);
+        QVERIFY(invoke(panel, "endPresentationStateUpdate", false));
+        QVERIFY(invoke(panel, "ensureCurrentVisible", false, 0));
+        QVERIFY(!panel->property("pathViewportPlacementPending").toBool());
+        const auto verifyRow = [&] {
+            const auto offset = layout->property("contentY").toReal();
+            QVERIFY(offset > 0);
+            const auto cursor = indexGeometry(layout, 93);
+            QCOMPARE(layout->property("currentIndex").toInt(), 93);
+            QVERIFY(cursor.top() >= offset - .01);
+            QVERIFY(cursor.bottom() <= offset + layout->height() + .01);
+            const auto rows = layout->property("visibleIndexes").toList();
+            QVERIFY(!rows.isEmpty());
+            // Masonry requests touching bands too. A row ending on the
+            // clip edge contributes no pixels inside the viewport.
+            int first = -1;
+            for (const auto &row : rows) {
+                if (indexGeometry(layout, row.toInt()).bottom() > offset + .001) {
+                    first = row.toInt();
+                    break;
+                }
+            }
+            QVERIFY(first >= 0);
+            const auto top = indexGeometry(layout, first);
+            const auto y = (top.top() - offset) * view.devicePixelRatio();
+            QVERIFY2(qAbs(y) < .01, qPrintable(QString("tile row %1 at %2 physical px").arg(first).arg(y)));
+            QVERIFY(layout->findChild<QQuickItem *>(label + QString::number(first)));
+        };
+        verifyRow();
+        if (mode == QStringLiteral("icons")) {
+            // Wait for the worker to replace the four-line placeholders far
+            // above the viewport, then cover the queued offset restore too.
+            const auto rowHeight = indexGeometry(layout, 93).height();
+            QVERIFY(rowHeight < indexGeometry(layout, 0).height());
+            QTRY_COMPARE(indexGeometry(layout, 0).height(), rowHeight);
+        }
+        QSignalSpy swaps(&view, &QQuickWindow::frameSwapped);
+        view.update();
+        QTRY_VERIFY(!swaps.isEmpty());
+        verifyRow();
+        const auto capture = view.grabWindow();
+        QVERIFY(!capture.isNull());
+        const auto prefix = qEnvironmentVariable("ZOIN_TEST_PATH_CAPTURE");
+        if (!prefix.isEmpty())
+            QVERIFY(capture.save(prefix + mode + ".png"));
+        int captions = 0, icons = 0;
+        for (auto *leaf : layout->findChildren<QQuickItem *>()) {
+            if (!leaf->isVisible())
+                continue;
+            // With native culling a retained delegate can be visible to
+            // QQuickItem while its entire subtree is outside the scene.
+            bool culled = false;
+            for (auto *item = leaf; item && item != layout; item = item->parentItem()) {
+                const auto sceneVisible = item->property("sceneVisible");
+                if (sceneVisible.isValid() && !sceneVisible.toBool()) {
+                    culled = true;
+                    break;
+                }
+            }
+            if (culled)
+                continue;
+            const auto name = leaf->objectName();
+            if (name.startsWith(label))
+                ++captions;
+            else if (name.startsWith("galleryFallbackIcon-")
+                    || name.startsWith("gallerySourceColorIcon-")
+                    || name.startsWith("galleryFallbackMarker-"))
+                ++icons;
+            else
+                continue;
+            const auto origin = leaf->mapToItem(view.contentItem(), QPointF());
+            const auto px = origin * view.devicePixelRatio();
+            QVERIFY2(qAbs(px.x() - qRound(px.x())) < .01 && qAbs(px.y() - qRound(px.y())) < .01,
+                qPrintable(QString("%1 at physical %2, %3").arg(name).arg(px.x()).arg(px.y())));
+            QCOMPARE(leaf->mapToItem(view.contentItem(), {1, 0}) - origin, QPointF(1, 0));
+            QCOMPARE(leaf->mapToItem(view.contentItem(), {0, 1}) - origin, QPointF(0, 1));
+        }
+        QVERIFY(captions > 0);
+        QVERIFY(icons > 0);
         runtime->shutdown();
     }
 
@@ -964,6 +1128,7 @@ private slots:
         }
 
         QQuickView view;
+        view.setPosition(view.screen()->availableGeometry().topLeft() + QPoint(40, 40));
         view.resize(340, 230);
         view.engine()->addImportPath(QStringLiteral(ZOIN_TEST_QML_IMPORT_PATH));
         auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine());
@@ -981,6 +1146,7 @@ private slots:
 
         QObject *panel = createPanel(view);
         QVERIFY(panel);
+        QVERIFY(panel->setProperty("devicePixelRatio", view.devicePixelRatio()));
         panel->setProperty("presentationMode", QStringLiteral("details"));
         panel->setProperty("density", 30.0);
         auto *layout = panel->findChild<QQuickItem *>(
@@ -990,6 +1156,8 @@ private slots:
         QVERIFY(layout);
         QVERIFY(placementTimer);
         view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCOMPARE(panel->property("devicePixelRatio").toReal(), view.devicePixelRatio());
         QTRY_VERIFY(!panel->property("presentationSwitchPending").toBool());
         QTRY_COMPARE(layout->property("count").toInt(), 80);
 
@@ -1013,12 +1181,7 @@ private slots:
         QVERIFY(!panel->property("pathViewportPlacementPending").toBool());
         QVERIFY(!placementTimer->property("running").toBool());
         QCOMPARE(layout->opacity(), qreal(1));
-        const QRectF geometry = indexGeometry(layout, 70);
-        QVERIFY(geometry.isValid());
-        const qreal viewportCenter = layout->property("height").toReal() / 2;
-        const qreal cursorCenter = geometry.center().y()
-            - layout->property("contentY").toReal();
-        QVERIFY(qAbs(cursorCenter - viewportCenter) < 0.51);
+        verifyCenteredDetails(view, layout, 70);
         QCOMPARE(session->panelViewportCursorEntryId(),
                  QStringLiteral("shared-70"));
 

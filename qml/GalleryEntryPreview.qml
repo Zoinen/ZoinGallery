@@ -161,13 +161,16 @@ GallerySceneItem {
             && preview.bitmapThumbnailSource.toString().indexOf("/zg-thumb-") >= 0
             && preview.bitmapThumbnailSource.toString().startsWith("image://")
         readonly property bool immediate: compactRaster || readyRaster
-            || (sourceColorIconNeeded && preview.entry.isFolder
-                && fallbackIcon.modelIconSourceText.startsWith("qrc:/"))
+            // Create the image item synchronously for system files. Its
+            // provider still fetches any uncached image asynchronously.
+            || (sourceColorIconNeeded && (fallbackIcon.systemFileSource
+                || (preview.entry.isFolder && fallbackIcon.modelIconSourceText.startsWith("qrc:/"))))
         asynchronous: !immediate
+        readonly property Component bitmapComponent: preview.shaderThumbnail
+                         ? preview.visualFactories.shaderThumbnail
+                         : preview.visualFactories.compactThumbnail
         readonly property Component requestedComponent: preview.thumbnailHasSource
-                         ? (preview.isVector ? preview.entry.panelRoot.entryVisualFactories.vectorThumbnail : preview.shaderThumbnail
-                            ? preview.entry.panelRoot.entryVisualFactories.shaderThumbnail
-                            : preview.entry.panelRoot.entryVisualFactories.compactThumbnail)
+                         ? (preview.isVector ? preview.visualFactories.vectorThumbnail : bitmapComponent)
                          : (sourceColorIconNeeded
                             ? preview.visualFactories.fallbackSourceColor
                             : (markerNeeded
@@ -183,9 +186,28 @@ GallerySceneItem {
             Qt.callLater(commitComponent)
         }
         function commitComponent() {
-            if (preview.activePresentation) retainedComponent = requestedComponent
+            // A spare has no live file URL. Keep its empty renderer instead
+            // of constructing a marker for an unassigned row.
+            if (!preview.activePresentation || preview.entry.viewIndex < 0)
+                return
+            // A tinted folder uses the separate fallback host. Keep the
+            // empty bitmap renderer for the next file in this viewport slot.
+            if (!requestedComponent && retainedComponent === bitmapComponent)
+                return
+            retainedComponent = requestedComponent
         }
         onRequestedComponentChanged: updateComponent()
+        // The loading policy can change before the component binding. Only
+        // promote the renderer that made this request synchronous. A stale
+        // marker would destroy a ready bitmap during a folder round trip.
+        onImmediateChanged: {
+            if (!immediate || requestedComponent === retainedComponent)
+                return
+            const readyComponent = preview.thumbnailHasSource
+                ? bitmapComponent : preview.visualFactories.fallbackSourceColor
+            if (requestedComponent === readyComponent)
+                commitComponent()
+        }
         Component.onCompleted: updateComponent()
         sourceComponent: retainedComponent
     }

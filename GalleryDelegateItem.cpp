@@ -235,7 +235,15 @@ quint8 GalleryDelegateItem::setVisualRow(const QVariantMap &visualRow) {
         && iconPath() == visualRow.value(QStringLiteral("iconPath")).toString()
         && _visualModel->tintIcon() == visualRow.value(QStringLiteral("highlightStyle"))
             .toMap().value(QStringLiteral("tintIcon"));
-    const bool resetPreview = identityChanges && !sameFolderIcon;
+    // Built-in compact file icons replace each other synchronously. No
+    // decoded thumbnail or external renderer needs to be cleared first.
+    const bool staticFileIcons = identityChanges && (detailsMode() || columnsMode())
+        && !isFolder() && !visualRow.value(QStringLiteral("isFolder")).toBool()
+        && !_visualModel->isVector() && !visualRow.value(QStringLiteral("isVector")).toBool()
+        && imageIdUrl().isEmpty() && visualRow.value(QStringLiteral("imageIdUrl")).toString().isEmpty()
+        && iconPath().startsWith(QLatin1String("qrc:/"))
+        && visualRow.value(QStringLiteral("iconPath")).toString().startsWith(QLatin1String("qrc:/"));
+    const bool resetPreview = identityChanges && !sameFolderIcon && !staticFileIcons;
     // Clear retained preview pixels before any replacement snapshot bindings
     // run. Geometry, selection and same-entry metadata updates keep them alive.
     if (resetPreview && !_visualIdentityChanging) {

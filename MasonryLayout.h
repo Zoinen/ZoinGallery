@@ -3,6 +3,7 @@
 
 #include <QQuickItem>
 #include <QAbstractItemModel>
+#include <QCache>
 #include <QHash>
 #include <QFont>
 #include <QPointer>
@@ -188,7 +189,9 @@ public:
     // the layout-owned value keeps keyboard viewport quantization on the same
     // device-pixel lattice as delegate geometry.
     Q_INVOKABLE qreal columnStride() const;
+    Q_INVOKABLE qreal columnViewportWidth() const;
     Q_INVOKABLE qreal alignedDetailsOffset(qreal offset, int direction) const;
+    Q_INVOKABLE qreal pathViewportOffset(qreal offset, int cursorIndex) const;
 
     Q_INVOKABLE void preserveCurrentItemPositionForNextModelReset();
     Q_INVOKABLE void reReadAndDecodeThumbnails();
@@ -483,6 +486,8 @@ private:
     bool applyPreparedResetViewport();
     void calcFixedLayout();
     void prepareIconCaptionMetrics();
+    QString fittedCaption(const QString &text, qreal width) const;
+    void updateGridCaption(MasonryBrick &brick, BrickItem *item);
     void invalidateIconCaptionMetrics();
     ZoinGallery::GalleryLayoutRequest layoutRequest() const;
     ZoinGallery::GalleryFixedLayoutPlan fixedLayoutPlan() const;
@@ -677,7 +682,7 @@ private:
     bool brickIsFolder(int index) const;
     QString brickPath(int index) const;
     bool resetSlotLayoutMatches() const;
-    void releaseResetSlotItems(bool keepVisualSnapshots = false);
+    void releaseResetSlotItems(bool keepVisualSnapshots = false, bool useSceneCulling = false);
     void scheduleDeferredDelegateRefresh();
     void flushDeferredDelegateRefresh();
     void cancelDeferredDelegateMaterialization();
@@ -695,6 +700,9 @@ private:
     void updateNeedScroll();
 
     void pushBrickItem(BrickItem *item);
+    static constexpr int ResetSpareLimit = 64;
+    static constexpr int MaxViewportSpares = 3 * ResetSpareLimit;
+    int _viewportSpareLimit = ResetSpareLimit;
     bool keepsResetSpares() const;
     void trimFreeDelegatePool();
     bool keepsNearbyDelegates() const;
@@ -830,6 +838,7 @@ private:
     bool _deferDelegateWindowCommit = false;
     bool _presentationModeCommitInProgress = false;
     bool _preparedResetViewportPending = false;
+    bool _resetChangesPath = false;
     bool _preparedResetViewportRestoresOffset = false;
     int _preparedResetCursorIndex = 0;
     qreal _preparedResetScrollOffset = 0;
@@ -856,6 +865,13 @@ private:
     qreal _dp;
     qreal _devicePixelRatioOverride = 0;
     QFont _iconLabelFont;
+    struct FittedCaption {
+        qreal width;
+        bool grid;
+        char sourceLines;
+        QString text;
+    };
+    mutable QCache<QString, FittedCaption> _fittedCaptions{512};
     qreal _cellHorizontalPadding = -1;
     qreal _cellVerticalPadding = -1;
     qreal _cellCaptionSpacing = 3;

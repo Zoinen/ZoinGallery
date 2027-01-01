@@ -2,6 +2,7 @@
 #include "DecodeManager.h"
 #include "FileListModel.h"
 #include "ProviderImageStore.h"
+#include "QmlImageProvider.h"
 #include "ThumbnailLoader.h"
 #include "src/embed/ExternalCatalogModel.h"
 #include "src/embed/ThumbnailMemoryCache.h"
@@ -41,6 +42,26 @@ class ThumbnailMemoryCacheTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void compactMaskBoundsWorkToThePhysicalSlot() {
+        const auto store = QSharedPointer<ProviderImageStore>::create();
+        QmlImageProvider provider("thumbs", store);
+        const QString id = "zg-thumb-cached-document";
+        const QImage page = frame({512, 640});
+        store->publish(id, page);
+        QSize size;
+        const QImage icon = provider.requestImage(
+            id + "?thumbnail-rounded=25x31x1.75", &size, {44, 54});
+        QCOMPARE(size, icon.size());
+        QVERIFY(size.width() <= 50 && size.height() <= 62);
+        QCOMPARE(icon.pixelColor(icon.rect().center()), page.pixelColor(0, 0));
+        QCOMPARE(icon.pixelColor(0, 0).alpha(), 0);
+        // A different zoom must be served from the original decoded frame.
+        const QImage larger = provider.requestImage(
+            id + "?thumbnail-rounded=100x124x1.75", nullptr, {});
+        QVERIFY(larger.height() > icon.height());
+        QCOMPARE(provider.requestImage(id, nullptr, {}), page);
+    }
+
     void thumbnailAttachedDuringRowInsertionRetainsCacheOwnership() {
         const auto store = QSharedPointer<ProviderImageStore>::create();
         const auto cache = QSharedPointer<ZoinGallery::ThumbnailMemoryCache>::create(

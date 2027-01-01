@@ -69,7 +69,7 @@ QtObject {
             sceneVisible: preview.thumbnailItem.sceneVisible && !preview.isVector
             entry: preview.entry
             imageSource: preview.bitmapThumbnailSource
-            activePresentation: preview.activePresentation
+            activePresentation: preview.activePresentation && preview.thumbnailHasSource
         }
     }
     readonly property Component compactThumbnail: Component {
@@ -77,7 +77,7 @@ QtObject {
             readonly property GalleryEntryPreview preview: (parent as GalleryPreviewVisualHost).preview
             entry: preview.entry
             imageSource: preview.bitmapThumbnailSource
-            activePresentation: preview.activePresentation
+            activePresentation: preview.activePresentation && preview.thumbnailHasSource
         }
     }
 
@@ -96,7 +96,15 @@ QtObject {
             verticalAlignment: preview.entry.iconsMode ? Image.AlignBottom : Image.AlignVCenter
             smooth: preview.motionActive
             mipmap: false
-            retainWhileLoading: false
+            // A size change can be queued behind other image work. Keep
+            // this glyph until its replacement arrives, never across rows.
+            property string readyEntryId: ""
+            onStatusChanged: {
+                if (status === Image.Ready && preview.activePresentation)
+                    readyEntryId = preview.entry.entryId
+            }
+            retainWhileLoading: preview.activePresentation
+                && readyEntryId === preview.entry.entryId
         }
     }
 
@@ -125,6 +133,13 @@ QtObject {
             // A prepared compact icon already covers the final pixel slot.
             // Filter only artwork that can still require scaling.
             smooth: !fallbackIcon.exactCompactRaster
+            property string readyEntryId: ""
+            onStatusChanged: {
+                if (status === Image.Ready && preview.activePresentation)
+                    readyEntryId = preview.entry.entryId
+            }
+            retainIconWhileLoading: preview.activePresentation
+                && readyEntryId === preview.entry.entryId
             readonly property var pixelGridOffset:
                 fallbackIcon.pixelGridOffset
         }
@@ -150,14 +165,26 @@ QtObject {
                 objectName: preview.activePresentation
                             ? "gallerySourceColorIcon-"
                               + preview.entry.viewIndex : ""
-                anchors.centerIn: parent
+                // A new renderer can be committed before the first pixel-grid
+                // pass. Start at a physical pixel even with an odd slot size.
+                x: Math.round((parent.width - width) * preview.entry.renderDpr / 2)
+                   / preview.entry.renderDpr
+                y: Math.round((parent.height - height) * preview.entry.renderDpr / 2)
+                   / preview.entry.renderDpr
                 width: fallbackIcon.width
                 height: fallbackIcon.height
                 readonly property real rasterExtent: fallbackIcon.fullAreaIcon
                                                         ? Math.max(width, height)
                                                         : Math.min(width, height)
-                readonly property string sizedSource: preview.entry.sourceColorIconAtSize(
-                            fallbackIcon.modelIconSourceText, rasterExtent)
+                // A freshly incubated item can still be detached from the
+                // target window. Wait for its real DPR and nonempty geometry.
+                // A recycled file renderer can outlive its row until the
+                // loader commits. Don't let its async request put the new
+                // tinted icon into the shared pixmap cache as Loading.
+                readonly property string sizedSource: !Window.window || rasterExtent <= 0
+                    || (fallbackIcon.tintedSource && !preview.thumbnailHasSource)
+                    ? "" : preview.entry.sourceColorIconAtSize(
+                        fallbackIcon.modelIconSourceText, rasterExtent)
                 source: sizedSource
                 // Direct SVGs must derive height from their native aspect.
                 // Specifying both dimensions can rasterize them stretched
@@ -176,7 +203,8 @@ QtObject {
                 // The built-in parent/folder SVGs are application resources.
                 // The first frame must not show a bare cursor until an image
                 // worker gets around to them. Keep external artwork async.
-                asynchronous: !(preview.entry.isFolder && sizedSource.startsWith("qrc:/"))
+                asynchronous: !(preview.entry.isFolder
+                    && fallbackIcon.modelIconSourceText.startsWith("qrc:/"))
                 cache: true
                 retainWhileLoading: preview.activePresentation
                     && readyEntryId === preview.entry.entryId

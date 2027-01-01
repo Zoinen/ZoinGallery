@@ -33,12 +33,30 @@ void MasonryLayout::setIconLabelFont(const QFont &font) {
     if (_presentationMode == Icons)
         _preserveViewportAnchorForNextRewrap = true;
     _iconLabelFont = font;
+    _fittedCaptions.clear();
     invalidateIconCaptionMetrics();
     emit iconLabelFontChanged();
     if (_presentationMode == Icons || _presentationMode == Grid || _presentationMode == Details
         || _presentationMode == Columns) {
         rewrap(false);
     }
+}
+
+QString MasonryLayout::fittedCaption(const QString &text, qreal width) const {
+    // Eliding a long filename can require several QTextLayout passes. The
+    // result depends on the text and style, not on the catalog or row number.
+    const bool grid = _presentationMode == Grid;
+    const auto *cached = _fittedCaptions.object(text);
+    if (cached && cached->width == width && cached->grid == grid)
+        return cached->text;
+    const ZoinGallery::GalleryIconTextMeasurer measurer(_iconLabelFont, grid);
+    const int limit = grid ? 2 : 4;
+    const auto result = measurer.layout(text, width, limit);
+    // Row height uses the capped line count of the original name. Eliding it
+    // can leave fewer lines, especially next to a wide grapheme.
+    const auto lines = char(result.text == text ? result.lineCount : limit);
+    _fittedCaptions.insert(text, new FittedCaption{width, grid, lines, result.text});
+    return result.text;
 }
 
 void MasonryLayout::setCellHorizontalPadding(qreal padding) {
@@ -170,6 +188,13 @@ void MasonryLayout::prepareIconCaptionMetrics() {
         // display. Resolve visible captions before committing their rows.
         if (synchronousCount < 256 && (available <= 128
             || (index >= firstVisible && index <= lastVisible))) {
+            // Row indexes change with the catalog. The bounded fitted-text
+            // cache survives a round trip and includes the same font and width.
+            const auto *cached = _fittedCaptions.object(text);
+            if (cached && !cached->grid && cached->width == labelWidth) {
+                _iconCaptionLineCounts[index] = cached->sourceLines;
+                continue;
+            }
             _iconCaptionLineCounts[index] = char(measurer.lineCount(text, labelWidth));
             ++synchronousCount;
         } else {

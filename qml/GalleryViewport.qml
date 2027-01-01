@@ -59,7 +59,7 @@ Item {
                     embeddingInset + (details ? 0 : 6))
         // The edge-aligned scrollbar owns its full hit area. Its internal
         // thumb inset supplies the visual gap without an extra content gutter.
-        const rightPadding = details && galleryLayout.needScroll
+        const rightPadding = details && (panel.reserveScrollBarSpace || galleryLayout.needScroll)
                 ? pixelInset(Number(panel.detailsScrollBarWidth || 16))
                 : horizontalPadding
 
@@ -95,6 +95,11 @@ Item {
     Connections {
         target: viewportRoot.panelRoot
 
+        function onReserveScrollBarSpaceChanged() {
+            if (viewportRoot.presentationStateReady && viewportRoot.panelRoot.presentationMode === "details")
+                viewportRoot.applyPresentationState(false, "details")
+        }
+
         function onDevicePixelRatioChanged() {
             // Insets are assigned atomically with presentation state rather
             // than bound individually. Recommit their physical extents when
@@ -107,7 +112,8 @@ Item {
         target: galleryLayout
 
         function onNeedScrollChanged() {
-            if (viewportRoot.panelRoot.presentationMode === "details")
+            if (!viewportRoot.panelRoot.reserveScrollBarSpace
+                    && viewportRoot.panelRoot.presentationMode === "details")
                 viewportRoot.applyPresentationState(false, "details")
         }
     }

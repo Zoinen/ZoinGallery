@@ -944,6 +944,13 @@ private slots:
                 QVERIFY(provider->lastLength > 0 && provider->lastLength <= 4096);
             }
             QCOMPARE(provider->materializations.load(), 0);
+            auto *returning = runtime->createExternalSession("notes-return");
+            QVERIFY(returning->applyExternalCatalog({row}, 1));
+            const auto firstFrame = [returning] {
+                return returning->model()->index(0, 0).data(ZoinGallery::ExternalCatalogModel::VisualSnapshotRole)
+                    .toMap().value("imageIdUrl").toString();
+            };
+            QCOMPARE(firstFrame(), item->imageIdUrl());
             if (warm) {
                 // A new, binary revision of the same length restores the file
                 // icon instead of repeatedly trying to render the bad prefix.
@@ -951,6 +958,8 @@ private slots:
                 QCOMPARE(file.write(QByteArray(4096, '\0')), 4096);
                 file.close();
                 row["contentVersion"] = "revision-2";
+                QVERIFY(returning->applyExternalCatalog({row}, 2));
+                QVERIFY(firstFrame().isEmpty());
                 QVERIFY(left->applyExternalCatalog({row}, 2));
                 auto *updated = a->index(0).data(role).value<ImageFile *>();
                 QVERIFY(updated && updated->imageIdUrl().isEmpty());
@@ -958,6 +967,9 @@ private slots:
                 QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 2, 5000);
                 QVERIFY(!updated->isImage());
                 QVERIFY(updated->imageIdUrl().isEmpty());
+                QCOMPARE(a->index(0).data(ZoinGallery::ExternalCatalogModel::KnownImageSizeRole).toSize(),
+                         ZoinGallery::TextThumbnail::PageSize);
+                QVERIFY(a->index(0).data(FileListModel::ImageFullSizeRole).toSize().isEmpty());
                 a->decodeImages({{.info = updated->info(), .targetSize = QSize(256, 256)}});
                 QCOMPARE(runtime->thumbnailCacheStoreCount(), 1u);
                 QCOMPARE(provider->rangeReads.load(), office ? 0 : 2);

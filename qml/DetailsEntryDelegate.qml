@@ -12,6 +12,11 @@ Item {
     readonly property real nameEnd: presentation.nameX + presentation.nameWidth
     readonly property string displayName: entry.isFolder && presentation.nameColumn?.uppercaseDirs
         ? entry.displayBaseName.toUpperCase() : entry.displayBaseName
+    readonly property string extension: entry.displayExtension
+    readonly property var formatter: entry.panelRoot.quickSearchFormatter
+    // Avoid re-evaluating both text fragments and formats on every ID
+    // change when no search is active. A match belongs to the entire row.
+    readonly property var searchMatch: formatter.active ? formatter.matchForEntry(entry.entryId) : null
     readonly property int stripe: presentation.striped
         ? Math.max(0, Math.round(entry.x / Math.max(1, presentation.detailsContentWidth()))) : 0
     function fieldKey(column) {
@@ -74,17 +79,13 @@ Item {
                     - content.entry.panelRoot.detailsRowSpacing))
             text: (content.presentation.nameColumn?.mark
                    ? (content.entry.selected && content.displayName !== ".." ? "√ " : "  ") : "")
-                  + content.entry.panelRoot.quickSearchFormatter.styledText(
+                  + content.formatter.styledTextForMatch(
                       content.entry.panelRoot.separateFileExtensions || content.presentation.hasExtensionColumn
                           ? content.displayName
                           : content.displayName
-                            + (content.entry.displayExtension !== ""
-                               ? "." + content.entry.displayExtension : ""),
-                      content.entry.entryId, 0)
-            textFormat:
-                content.entry.panelRoot.quickSearchFormatter.matchForEntry(
-                    content.entry.entryId)
-                ? Text.StyledText : Text.PlainText
+                            + (content.extension !== "" ? "." + content.extension : ""),
+                      content.searchMatch, 0)
+            textFormat: content.searchMatch ? Text.StyledText : Text.PlainText
             color: content.entry.itemTextColor
             // Qt supports multi-line elision only at the right edge. Keep
             // middle elision for the compact, single-line presentation.
@@ -108,17 +109,14 @@ Item {
                      && !content.presentation.hasExtensionColumn
                      && content.presentation.nameIndex >= 0
                      && x >= baseNameText.x + content.entry.panelRoot.detailsRowSpacing
-                     && content.entry.displayExtension.length > 0
+                     && content.extension.length > 0
             width: extensionMetrics.columnWidth
             height: content.snap(implicitHeight)
-            text: content.entry.panelRoot.quickSearchFormatter.styledSuffix(
-                      content.entry.displayExtension,
-                      content.entry.displayBaseName,
-                      content.entry.entryId, 1)
-            textFormat:
-                content.entry.panelRoot.quickSearchFormatter.matchForEntry(
-                    content.entry.entryId)
-                ? Text.StyledText : Text.PlainText
+            text: content.searchMatch
+                  ? content.formatter.styledTextForMatch(content.extension, content.searchMatch,
+                        content.formatter.codePointLength(content.entry.displayBaseName) + 1)
+                  : content.extension
+            textFormat: content.searchMatch ? Text.StyledText : Text.PlainText
             color: content.entry.itemTextColor
             elide: Text.ElideRight
             horizontalAlignment: extensionMetrics.alignment

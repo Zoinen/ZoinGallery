@@ -695,7 +695,7 @@ private:
     void updateNeedScroll();
 
     void pushBrickItem(BrickItem *item);
-    bool keepsMasonryResetSpares() const;
+    bool keepsResetSpares() const;
     void trimFreeDelegatePool();
     bool keepsNearbyDelegates() const;
     void scheduleNearbyPreparation();

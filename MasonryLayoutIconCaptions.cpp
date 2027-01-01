@@ -127,9 +127,14 @@ void MasonryLayout::prepareIconCaptionMetrics() {
 
     const QList<int> loaded = _sparseCatalogRows ? materializedModelRows() : QList<int>();
     const int available = _sparseCatalogRows ? loaded.size() : count;
-    const int firstVisible = qMax(0, _topItem - columns);
-    const int lastVisible = firstVisible + columns *
-        (qMax(1, int(std::ceil(height() / cellWidth))) + 3);
+    const int visibleRows = qMax(1, int(std::ceil(height() / cellWidth)));
+    // The outgoing anchor can survive a reset until the new geometry is
+    // ready. Measure around the incoming cursor now, before the first plan
+    // assigns four-line placeholders to the leading rows of the new folder.
+    const int firstVisible = _preparedResetViewportPending
+        ? qMax(0, _preparedResetCursorIndex - columns * visibleRows)
+        : qMax(0, _topItem - columns);
+    const int lastVisible = firstVisible + columns * (visibleRows + 3);
     ZoinGallery::GalleryIconTextMeasurer measurer(_iconLabelFont);
     QVector<CaptionRequest> pending;
     int synchronousCount = 0;
@@ -161,7 +166,9 @@ void MasonryLayout::prepareIconCaptionMetrics() {
         _iconCaptionNameHashes[index] = nameHash;
         // A viewport is measured before it is painted. Large complete catalogs
         // use a worker for the rest; no ImageFile facade is requested here.
-        if (synchronousCount < 128 && (available <= 128
+        // The first sparse page can expose more than 128 icons on a tall
+        // display. Resolve visible captions before committing their rows.
+        if (synchronousCount < 256 && (available <= 128
             || (index >= firstVisible && index <= lastVisible))) {
             _iconCaptionLineCounts[index] = char(measurer.lineCount(text, labelWidth));
             ++synchronousCount;

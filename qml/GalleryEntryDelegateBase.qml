@@ -12,7 +12,7 @@ BrickItem {
     required property Item panelRoot
     Accessible.role: Accessible.ListItem
     Accessible.ignored: !entry.masonryMode || entry.viewIndex < 0
-    Accessible.name: entry.effectiveDisplayName
+    Accessible.name: entry.masonryMode ? entry.effectiveDisplayName : ""
     Accessible.selected: entry.selected
     accessibleChildrenDecorative: entry.masonryMode && !entry.panelRoot.controller.canRemoveEntries
     Accessible.onPressAction: {
@@ -214,11 +214,12 @@ BrickItem {
             return extent
         // Position a portrait inside the shared square slot rather than
         // shrinking that slot: every row's filename must retain one x-origin.
-        const size = model && model.fullSize ? model.fullSize : null
-        const imageWidth = Number(visualModel.imageWidth
-                                  || (size && size.width) || 0)
-        const imageHeight = Number(visualModel.imageHeight
-                                   || (size && size.height) || 0)
+        // The visible snapshot already carries oriented dimensions when
+        // the ImageFile facade hasn't been materialized yet.
+        const sized = visualRow.imageWidth > 0 && visualRow.imageHeight > 0
+        const size = !sized && model ? model.fullSize : null
+        const imageWidth = sized ? visualRow.imageWidth : (size?.width || 0)
+        const imageHeight = sized ? visualRow.imageHeight : (size?.height || 0)
         if (imageWidth <= 0 || imageHeight <= imageWidth)
             return extent
         return Math.max(0, Math.round(extent * imageWidth / imageHeight

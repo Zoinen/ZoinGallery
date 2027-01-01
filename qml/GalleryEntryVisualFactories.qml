@@ -173,7 +173,10 @@ QtObject {
                 // loaded raster to the slot requires filtered sampling.
                 smooth: !preview.entry.compactPreview
                         || !preview.entry.isExactCompactIconSource(sizedSource)
-                asynchronous: true
+                // The built-in parent/folder SVGs are application resources.
+                // The first frame must not show a bare cursor until an image
+                // worker gets around to them. Keep external artwork async.
+                asynchronous: !(preview.entry.isFolder && sizedSource.startsWith("qrc:/"))
                 cache: true
                 retainWhileLoading: preview.activePresentation
                     && readyEntryId === preview.entry.entryId

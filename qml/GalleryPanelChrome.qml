@@ -14,9 +14,11 @@ PixelGridScope {
     property bool ready: true
     property string presentationMode: "masonry"
     property real detailsScrollBarWidth: 16
+    property bool reserveScrollBarSpace: true
     readonly property var scrollBars: [verticalScroll, horizontalScroll]
     readonly property real verticalScrollBarInset:
-        verticalScroll.visible ? width - verticalScroll.x : 0
+        verticalScroll.visible || (reserveScrollBarSpace && presentationMode !== "columns")
+            ? width - verticalScroll.x : 0
     readonly property point layoutOrigin:
         layout ? layout.mapToItem(chromeRoot, 0, 0) : Qt.point(0, 0)
     readonly property real boundedScrollOffset: Math.max(0, Math.min(
@@ -49,7 +51,7 @@ PixelGridScope {
         visible: chromeRoot.ready
                  && chromeRoot.presentationMode !== "columns"
                  && chromeRoot.layout.needScroll
-        width: chromeRoot.layout.needScroll
+        width: chromeRoot.reserveScrollBarSpace || chromeRoot.layout.needScroll
                ? (chromeRoot.presentationMode === "details"
                   ? chromeRoot.detailsScrollBarWidth : 16) : 0
         orientation: Qt.Vertical

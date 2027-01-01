@@ -535,6 +535,36 @@ private slots:
         runtime->shutdown();
     }
 
+    void compactFoldersKeepOnlyIdenticalStaticArtwork() {
+        GalleryDelegateItem item;
+        item.setPresentationMode(2);
+        QVariantMap row{
+            {QStringLiteral("valid"), true},
+            {QStringLiteral("entryId"), QStringLiteral("one")},
+            {QStringLiteral("isFolder"), true},
+            {QStringLiteral("iconPath"), QStringLiteral("qrc:/folder.svg")},
+        };
+        item.setVisualRow(row);
+        QSignalSpy resetSpy(&item, SIGNAL(visualIdentityChangingChanged()));
+        QVERIFY(resetSpy.isValid());
+        row[QStringLiteral("entryId")] = QStringLiteral("two");
+        item.setVisualRow(row);
+        QCOMPARE(item.entryId(), QStringLiteral("two"));
+        QVERIFY(resetSpy.isEmpty());
+        row[QStringLiteral("entryId")] = QStringLiteral("parent");
+        row[QStringLiteral("iconPath")] = QStringLiteral("qrc:/parent-folder.svg");
+        item.setVisualRow(row);
+        QCOMPARE(resetSpy.count(), 2);
+        item.setPresentationMode(4);
+        row[QStringLiteral("entryId")] = QStringLiteral("another");
+        item.setVisualRow(row);
+        QCOMPARE(resetSpy.count(), 2);
+        row[QStringLiteral("entryId")] = QStringLiteral("preview");
+        row[QStringLiteral("folderPreviewState")] = 2;
+        item.setVisualRow(row);
+        QCOMPARE(resetSpy.count(), 4);
+    }
+
     void recycledDelegateClearsPreviewBeforeIdentityChanges() {
         GalleryDelegateItem item;
         QVERIFY2(item.metaObject()->indexOfProperty("visualIdentityChanging") >= 0,

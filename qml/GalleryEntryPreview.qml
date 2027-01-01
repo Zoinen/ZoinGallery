@@ -30,12 +30,15 @@ GallerySceneItem {
     readonly property bool thumbnailReady:
         thumbnailHasSource && previewContent.item
         && previewContent.item.sourceStatus === Image.Ready
-    // Cached metadata establishes the image's geometry before its pixels (or
-    // even its lazy ImageFile facade) arrive. Suppress icons from that point.
+    // A document's page size is synthetic. Keep the compact file icon
+    // until actual pixels exist, including for files rejected as binary.
+    readonly property bool documentPlaceholder: entry.isImage && entry.compactPreview
+        && (entry.visualRow.thumbnailKind === "text" || entry.visualRow.thumbnailKind === "office")
+    // Cached image metadata establishes geometry before pixels arrive.
     readonly property bool thumbnailExpected:
         entry.panelRoot.controller.thumbnailsEnabled === true
         && (!preview.isVector || thumbnailReady)
-        && (entry.imageIdUrl !== "" || (entry.isImage === true
+        && (entry.imageIdUrl !== "" || (entry.isImage === true && !documentPlaceholder
             && (entry.visualModel.imageDimensionsKnown
                 || (entry.model && entry.model.fullSize
                     && entry.model.fullSize.width > 0 && entry.model.fullSize.height > 0))) === true)
@@ -149,7 +152,18 @@ GallerySceneItem {
             !preview.thumbnailHasSource
             && !fallbackIcon.hasModelIconSource
         anchors.fill: parent
-        asynchronous: true
+        readonly property bool compactRaster: preview.entry.compactPreview
+            && (sourceColorIconNeeded || (preview.thumbnailHasSource
+                && !preview.isVector && !preview.shaderThumbnail))
+        // Managed thumbnail IDs refer to decoded in-memory frames. The
+        // image provider has no file work to do for these sources.
+        readonly property bool readyRaster: !preview.isVector && preview.thumbnailHasSource
+            && preview.bitmapThumbnailSource.toString().indexOf("/zg-thumb-") >= 0
+            && preview.bitmapThumbnailSource.toString().startsWith("image://")
+        readonly property bool immediate: compactRaster || readyRaster
+            || (sourceColorIconNeeded && preview.entry.isFolder
+                && fallbackIcon.modelIconSourceText.startsWith("qrc:/"))
+        asynchronous: !immediate
         readonly property Component requestedComponent: preview.thumbnailHasSource
                          ? (preview.isVector ? preview.entry.panelRoot.entryVisualFactories.vectorThumbnail : preview.shaderThumbnail
                             ? preview.entry.panelRoot.entryVisualFactories.shaderThumbnail
@@ -160,6 +174,12 @@ GallerySceneItem {
                                ? preview.visualFactories.fallbackMarker : null))
         property Component retainedComponent: null
         function updateComponent() {
+            // Construct compact icons and ready raster thumbnail slots in
+            // the first frame. File decoding stays with the thumbnail provider.
+            if (immediate && preview.activePresentation) {
+                commitComponent()
+                return
+            }
             Qt.callLater(commitComponent)
         }
         function commitComponent() {

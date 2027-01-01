@@ -213,8 +213,8 @@ void MasonryLayout::updateMaterializedBrickState(const ModelDelta &delta)
             brick.modelText = modelIndex.data(_entryNameRole).toString();
         }
         if (delta.sizeRoleChanged) {
-            brick.modelKnownSize = modelIndex.data(
-                FileListModel::ImageFullSizeRole).toSize();
+            brick.modelKnownSize = modelIndex.data(_knownImageSizeRole >= 0
+                ? _knownImageSizeRole : int(FileListModel::ImageFullSizeRole)).toSize();
             brick.modelMetadataSettled = _metadataSettledRole >= 0
                 && modelIndex.data(_metadataSettledRole).toBool();
         }

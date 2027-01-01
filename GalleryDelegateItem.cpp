@@ -223,16 +223,29 @@ quint8 GalleryDelegateItem::setVisualRow(const QVariantMap &visualRow) {
     }
     const bool identityChanges = _visualModel->entryId()
         != visualRow.value(QStringLiteral("entryId")).toString();
+    // Reusing a directory's static artwork needs no empty source in
+    // between. Keep the normal reset for folder previews and thumbnails.
+    const bool sameFolderIcon = identityChanges && isFolder()
+        && visualRow.value(QStringLiteral("isFolder")).toBool()
+        && (detailsMode() || columnsMode() || (_visualModel->folderPreviewState() == 0
+            && visualRow.value(QStringLiteral("folderPreviewState")).toInt() == 0))
+        && imageIdUrl().isEmpty() && visualRow.value(QStringLiteral("imageIdUrl")).toString().isEmpty()
+        && (!iconKey().isEmpty() || !iconPath().isEmpty())
+        && iconKey() == visualRow.value(QStringLiteral("iconKey")).toString()
+        && iconPath() == visualRow.value(QStringLiteral("iconPath")).toString()
+        && _visualModel->tintIcon() == visualRow.value(QStringLiteral("highlightStyle"))
+            .toMap().value(QStringLiteral("tintIcon"));
+    const bool resetPreview = identityChanges && !sameFolderIcon;
     // Clear retained preview pixels before any replacement snapshot bindings
     // run. Geometry, selection and same-entry metadata updates keep them alive.
-    if (identityChanges && !_visualIdentityChanging) {
+    if (resetPreview && !_visualIdentityChanging) {
         _visualIdentityChanging = true;
         emit visualIdentityChangingChanged();
     }
     _visualRow = visualRow;
     const quint8 changes = _visualModel->applySnapshot(visualRow);
     emit visualRowChanged();
-    if (identityChanges && _visualUpdateDepth == 0) {
+    if (resetPreview && _visualUpdateDepth == 0) {
         _visualIdentityChanging = false;
         emit visualIdentityChangingChanged();
     }

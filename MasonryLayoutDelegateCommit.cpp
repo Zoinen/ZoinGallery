@@ -170,7 +170,7 @@ bool MasonryLayout::prepareDelegateRow(
         const quintptr delegateKey = reinterpret_cast<quintptr>(
             delegateComponent(_presentationMode));
         BrickItem *retained = _resetSlotItems.take(index);
-        if (!retained && _resetSlotReusePending && keepsMasonryResetSpares()) {
+        if (!retained && _resetSlotReusePending && keepsResetSpares()) {
             retained = _delegatePool.findFree(delegateKey, brick.modelIdentity);
             context->retainedSpareCount += retained != nullptr;
         }
@@ -487,7 +487,7 @@ void MasonryLayout::updateRetainedVectorScenes()
 void MasonryLayout::releaseUnclaimedDelegates(
     DelegateCommitContext *context)
 {
-    releaseResetSlotItems(keepsMasonryResetSpares());
+    releaseResetSlotItems(keepsResetSpares());
     for (BrickItem *item : std::as_const(context->itemsToHide)) {
         item->setRetainSceneWhenHidden(false);
         if (_presentationMode == Masonry && !_containedPreview

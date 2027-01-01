@@ -119,62 +119,19 @@ void MasonryLayout::zoom(bool in) {
 }
 
 void MasonryLayout::updateNeedScroll() {
-    if (_containedPreview) {
-        if (_needScroll) { _needScroll = false; emit needScrollChanged(); }
+    // The panel scrollbar overlays its gutter. Its visibility never changes
+    // the masonry canvas width. Repacking at a hypothetical wider width made
+    // identical folders disagree depending on the previous directory.
+    const bool nestedPreview = _presentationMode == Masonry
+        && !groupingActive() && !sparseMasonryLayout() && isEmbedded();
+    const bool scrollable = !_containedPreview && !nestedPreview
+        && logicalBrickCount() > 0;
+    if (scrollable && height() <= 0)
         return;
-    }
-    // Sparse fixed layouts intentionally leave _bricks empty: only the
-    // viewport-sized facade window is materialized. Their overflow is defined
-    // by the model's logical row count and analytic content extent.
-    if (logicalBrickCount() <= 0) {
-        if (_needScroll) {
-            _needScroll = false;
-            emit needScrollChanged();
-        }
-        return;
-    }
-    // Grouped geometry includes headers and independent rows per section.
-    // Repacking those bricks as one ungrouped list can incorrectly hide the bar.
-    if (groupingActive() || _presentationMode != Masonry || sparseMasonryLayout()) {
-        const bool newNeedScroll = _contentHeight > viewportExtent();
-        if (newNeedScroll != _needScroll && height() > 0) {
-            _needScroll = newNeedScroll;
-            emit needScrollChanged();
-        }
-        return;
-    }
-    // Variable-height Masonry cannot derive overflow from placeholder rows.
-    // A sparse catalog may therefore have a logical count before it has any
-    // concrete bricks; retain the old no-scroll state until geometry exists.
-    if (_bricks.isEmpty()) {
-        if (_needScroll) {
-            _needScroll = false;
-            emit needScrollChanged();
-        }
-        return;
-    }
-    // Legacy nested folder-preview Masonry layouts never own a scroll surface.
-    // Fixed presentation strategies, however, are also used by the reusable
-    // external panel and must expose their real viewport overflow.
-    if (isEmbedded()) {
-        return;
-    }
-
-    bool newNeedScroll = _contentHeight > height();
-    if (newNeedScroll != _needScroll && height() > 0) {
-        QList<MasonryBrick> bricks = _bricks;
-        // TODO: Scrollbar height is hardcoded here
-        calcLayout(bricks, width() - _paddingLeft - _paddingRight + (newNeedScroll ? 0 : 16), _targetHeight, _spacing,
-                   !_listView, _paddingTop, layoutMode());
-
-        const int newContentHeight = static_cast<int>(
-            bricks.last().y + bricks.last().normalizedSize.height()
-            + _paddingBottom);
-        newNeedScroll = newContentHeight > height();
-        if (newNeedScroll != _needScroll && newContentHeight > 0) {
-            _needScroll = newNeedScroll;
-            emit needScrollChanged();
-        }
+    const bool needsScroll = scrollable && _contentHeight > viewportExtent();
+    if (_needScroll != needsScroll) {
+        _needScroll = needsScroll;
+        emit needScrollChanged();
     }
 }
 
@@ -182,18 +139,19 @@ void MasonryLayout::pushBrickItem(BrickItem *item) {
     _delegatePool.release(item);
 }
 
-bool MasonryLayout::keepsMasonryResetSpares() const {
-    return _presentationMode == Masonry && !_containedPreview
+bool MasonryLayout::keepsResetSpares() const {
+    return !_containedPreview
         && _visualSnapshotRole >= 0 && !_presentationModeCommitInProgress;
 }
 
 void MasonryLayout::trimFreeDelegatePool() {
     // Adjacent columns enter before the old column leaves. Keep anonymous
     // spares across commits instead of rebuilding that entire column next time.
-    // A small parent folder must not shrink Masonry's spare pool on return.
+    // A small directory must not shrink the pool to the number of rows it
+    // contains. Returning to the parent would recreate most of the viewport.
     // Only slots of the current component can remain in the bounded pool.
     constexpr int spareLimit = 64;
-    const int retained = keepsMasonryResetSpares()
+    const int retained = keepsResetSpares()
         ? spareLimit : qMin(spareLimit, _delegatePool.liveCount());
     _delegatePool.trimSurplus(_presentationModeCommitInProgress
         ? 0 : retained,

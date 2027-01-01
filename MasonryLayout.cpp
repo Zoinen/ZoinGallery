@@ -462,6 +462,10 @@ bool MasonryLayout::applyPreparedResetViewport() {
         }
     }
     _contentY = qBound<qreal>(0, target, maximumContentOffset());
+    // Refresh the anchor even if the numerical offset did not change.
+    // Caption measurements and later sparse pages must reflow from the
+    // incoming row, never from the outgoing folder's clipped top item.
+    setContentY(_contentY);
     return true;
 }
 

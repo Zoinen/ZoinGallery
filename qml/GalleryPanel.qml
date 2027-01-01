@@ -58,6 +58,7 @@ GalleryPanelFacade {
     // than to the Loader that hosts it. This lets the viewport own the gap
     // for separators, hit testing, and future panel-local overlays.
     property real contentHorizontalInset: 0
+    property bool reserveScrollBarSpace: true
     // A panel theme may deliberately use a transparent surface. Sticky group
     // headers still need an opaque fill so file content cannot show through.
     property color groupHeaderBackdropColor: "#17191d"
@@ -674,6 +675,7 @@ GalleryPanelFacade {
         layout: root.galleryLayout
         localQuickSearchEnabled: root.localQuickSearchEnabled
         scrollBarsReady: root.scrollBarsReady
+        reserveScrollBarSpace: root.reserveScrollBarSpace
         presentationMode: root.presentationMode
         detailsScrollBarWidth: root.detailsScrollBarWidth
         devicePixelRatio: root.devicePixelRatio

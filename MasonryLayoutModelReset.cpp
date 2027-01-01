@@ -1268,6 +1268,16 @@ void MasonryLayout::onModelReset() {
         _preserveCurrentItemPositionOnNextModelReset
         ? _preservedCurrentItemFullPath : QString();
     rebuildBricksAfterModelReset();
+    // A warm catalog can already know every size in a visible row. Use
+    // the same row/lookahead rule as later metadata batches before the
+    // first delegate commit, so cached pixels need no second layout pass.
+    if (_presentationMode == Masonry && !_sparseCatalogRows
+        && _metadataSettledRole >= 0 && diagnosticMasonryDelayMs() == 0
+        && std::any_of(_bricks.cbegin(), _bricks.cend(), [](const auto &brick) {
+            return brick.modelIsImage && !brick.modelKnownSize.isEmpty();
+        })) {
+        commitReadyMasonryRows();
+    }
     trace.rowsBuiltNs =
         trace.enabled ? trace.timer.nsecsElapsed() : 0;
     restoreCursorAfterModelReset();

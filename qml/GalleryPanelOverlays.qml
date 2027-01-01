@@ -12,6 +12,7 @@ Item {
     required property GalleryViewportItem layout
     required property bool localQuickSearchEnabled
     required property bool scrollBarsReady
+    property alias reserveScrollBarSpace: panelChrome.reserveScrollBarSpace
     required property string presentationMode
     required property real detailsScrollBarWidth
     required property real devicePixelRatio

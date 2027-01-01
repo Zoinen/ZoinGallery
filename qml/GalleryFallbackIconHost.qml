@@ -24,13 +24,20 @@ Loader {
     asynchronous: false
     readonly property color effectiveIconColor:
         preview.entry.fallbackIconColor
-    property url modelIconSource:
-        !preview.activePresentation ? "" : preview.entry.panelRoot.iconResolver.resolve(
+    // A spare has no row or file facade. Keep only built-in artwork from
+    // its snapshot, so returning to the same row need not reload the raster.
+    readonly property url modelIconSource: {
+        if (!preview.activePresentation && (preview.entry.viewIndex >= 0 || !frameCreated
+                || !preview.entry.visualModel.valid || preview.entry.visualIdentityChanging))
+            return ""
+        const source = preview.entry.panelRoot.iconResolver.resolve(
                     preview.entry.iconKey, preview.entry.iconPath,
                     preview.entry.largePreviewMode,
                     preview.entry.isFolder,
                     preview.entry.isImage,
                     preview.entry.effectiveDisplayName === "..")
+        return preview.activePresentation || source.startsWith("qrc:/") ? source : ""
+    }
     readonly property string modelIconSourceText: modelIconSource.toString()
     readonly property bool hasModelIconSource: modelIconSourceText !== ""
     readonly property bool lucideSource:
@@ -66,7 +73,7 @@ Loader {
     readonly property real rasterExtent: fullAreaIcon
                                             ? Math.max(width, height)
                                             : Math.min(width, height)
-    readonly property url rasterSource: !Window.window || !preview.activePresentation
+    readonly property url rasterSource: !Window.window || !hasModelIconSource
         || preview.thumbnailExpected ? "" : tintedSource
         ? preview.entry.sourceColorIconAtSize(modelIconSourceText, rasterExtent, effectiveIconColor)
         : (systemFileSource ? preview.entry.systemFileFallbackSource(rasterExtent) : "")

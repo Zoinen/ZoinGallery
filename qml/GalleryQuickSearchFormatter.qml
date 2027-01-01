@@ -12,6 +12,9 @@ QtObject {
     required property bool localQuickSearchEnabled
     required property color matchColor
     property var externalMatches: ({})
+    readonly property bool active: (localQuickSearchEnabled && controllerReady
+                                    && controller.quickSearchActive)
+                                   || (!!externalMatches && Object.keys(externalMatches).length > 0)
 
     function escapeStyledText(value) {
         return String(value === undefined || value === null ? "" : value)

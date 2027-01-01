@@ -224,6 +224,18 @@ QVariantMap ExternalCatalogModel::visualSnapshot(int row) const {
     else if (entry->item) {
         imageIdUrl = entry->item->imageIdUrl();
     }
+    // On return to a directory the first visible snapshot precedes the
+    // thumbnail planner. Reuse a version-matched in-memory frame at any
+    // resolution for that paint. Leave the request and provider ownership
+    // untouched so the viewport still acquires its actual target size.
+    if (imageIdUrl.isEmpty() && _thumbnailsEnabled && entry->thumbnailPresentation()
+        && !entry->contentVersion.isEmpty() && !isVectorSource(entry->imageInfo)) {
+        const auto transform = panelThumbnailTransform(entry->thumbnailKind, entry->thumbnailTransformKey);
+        const auto frame = _thumbnailCache->lookup(entry->sourceIdentity, entry->contentVersion,
+                                                  entry->size, QSize(1, 1), transform);
+        if (frame.isValid())
+            imageIdUrl = QStringLiteral("image://") + _thumbnailProviderName + QLatin1Char('/') + frame.providerId;
+    }
     QVariantMap visualFields = entry->displayFields;
     for (auto field = entry->imageInfo.typedFileFields.cbegin();
          field != entry->imageInfo.typedFileFields.cend(); ++field) {
@@ -379,7 +391,11 @@ QVariant ExternalCatalogModel::data(const QModelIndex &index, int role) const {
     case EntryNameRole:
         return entry->name;
     case KnownImageSizeRole:
-        return entry->thumbnailFailed ? QSize{} : entry->originalSize;
+        // Document pages have a fixed layout slot. A binary prefix can
+        // reject the thumbnail after the row is visible. Keep that slot
+        // for the fallback icon without advertising a decoded image.
+        return entry->thumbnailFailed && !entry->documentThumbnail()
+            ? QSize{} : entry->originalSize;
     case MetadataSettledRole:
         return entry->metadataSettled;
     case VisualSnapshotRole:

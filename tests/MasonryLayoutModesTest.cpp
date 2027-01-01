@@ -884,6 +884,37 @@ private slots:
         QCOMPARE(layout.targetHeight(), 149);
     }
 
+    void masonryOverflowUsesTheCommittedPanelWidth() {
+        // The scrollbar overlays the existing gutter. At 640 px two
+        // justified rows fit, while laying them out at 656 px overflows.
+        QQuickWindow window;
+        MasonryLayout layout(window.contentItem());
+        layout.setSize(QSizeF(640, 431));
+        layout._listView = false;
+        layout.setPaddingLeft(0);
+        layout.setPaddingRight(0);
+        layout.setPaddingTop(0);
+        layout.setPaddingBottom(0);
+        layout.setSpacing(0);
+        layout.setTargetHeight(180);
+        layout._bricks.resize(6);
+        for (auto &brick : layout._bricks)
+            brick.originalSize = QSizeF(100, 100);
+        layout.calcLayout(layout._bricks, 640, 180, 0, true, 0, layout.layoutMode());
+        const auto &last = layout._bricks.constLast();
+        const int extent = int(last.y + last.normalizedSize.height());
+        QVERIFY(extent > 420 && extent < layout.height());
+        // Arriving from a scrollable directory must give the same result
+        // as entering from a short one, including on the first frame.
+        layout._needScroll = true;
+        QSignalSpy changes(&layout, &MasonryLayout::needScrollChanged);
+        layout.setContentHeight(extent);
+        QVERIFY(!layout.needScroll());
+        QCOMPARE(changes.size(), 1);
+        layout.updateNeedScroll();
+        QCOMPARE(changes.size(), 1);
+    }
+
     void masonryZoomUsesCurrentThumbnailAspect() {
         MasonryLayout layout;
         layout.setWidth(360);
@@ -5149,6 +5180,25 @@ private slots:
             < layout->indexGeometry(900).height(), 3000);
         QVERIFY(qAbs(layout->indexGeometry(600).top() - layout->contentY() - anchor) < 0.51);
         QVERIFY(layout->iconCaptionMeasurementCount() < 256);
+
+        // After leaving a scrolled directory, the next sparse catalog
+        // must measure its own first page, not the outgoing row 600.
+        QVariantList incoming = plainCatalog(192);
+        for (QVariant &value : incoming) {
+            auto entry = value.toMap();
+            entry[QStringLiteral("name")] = QStringLiteral("x");
+            value = entry;
+        }
+        auto replacement = sparseOptions;
+        replacement.insert("currentPath", "/virtual/other-captions");
+        replacement.insert("cursorIndex", 0);
+        QVERIFY(session->applyExternalCatalog(incoming, 2, replacement));
+        const auto first = layout->indexGeometry(0);
+        QVERIFY(first.height() < layout->indexGeometry(600).height());
+        QCOMPARE(layout->contentY(), 0.);
+        QTest::qWait(70);
+        QCOMPARE(layout->indexGeometry(0), first);
+        QCOMPARE(layout->contentY(), 0.);
         runtime->shutdown();
     }
 
@@ -9883,12 +9933,11 @@ private slots:
             << "DETAILS_SELECTION_MARGINS_DPR175 left-physical="
             << selectionLeftMarginPhysical
             << " right-physical=" << selectionRightMarginPhysical;
-        QVERIFY2(qAbs(selectionLeftMarginPhysical
-                       - selectionRightMarginPhysical) < 0.001,
-                 qPrintable(QStringLiteral(
-                     "selected row margins differ: left=%1 physical px, right=%2 physical px")
-                     .arg(selectionLeftMarginPhysical, 0, 'f', 3)
-                     .arg(selectionRightMarginPhysical, 0, 'f', 3)));
+        const qreal gutter = panel->property("detailsScrollBarWidth").toReal();
+        QVERIFY(panel->property("reserveScrollBarSpace").toBool());
+        QCOMPARE(layout->paddingRight(), gutter);
+        QVERIFY(qAbs(selectionRightMarginPhysical - selectionLeftMarginPhysical
+                     - (gutter - layout->paddingLeft()) * dpr) < .001);
         const qreal rowLeft = row->mapToItem(
             view.contentItem(), QPointF()).x();
         const qreal sizeRight = sizeText->mapToItem(
@@ -10006,6 +10055,34 @@ private slots:
         QVERIFY(capture.save(visualCapturePath(
             QStringLiteral("gallery-details-size-inset-175.png"),
             directory.filePath(QStringLiteral("details-size-inset.png")))));
+        const qreal groupInset = panel->property("groupHeaderRightInset").toReal();
+        QCOMPARE(groupInset, gutter);
+        QSignalSpy paddingChanges(layout, &MasonryLayout::paddingRightChanged);
+        for (int height : {64, 360}) {
+            view.resize(640, height);
+            panel->setProperty("height", height);
+            QTRY_COMPARE(layout->needScroll(), height == 64);
+            QCOMPARE(layout->paddingRight(), gutter);
+            QCOMPARE(panel->property("groupHeaderRightInset").toReal(), groupInset);
+            const auto frame = view.grabWindow();
+            QVERIFY(!frame.isNull());
+            for (const auto &name : {"galleryBaseName-0", "galleryExtension-0",
+                                     "gallerySize-0", "galleryFileField-exif.iso-0"}) {
+                verifyLeaf(QString::fromLatin1(name));
+                auto *leaf = findVisualItem(panelItem, name);
+                QVERIFY(leaf);
+                const QRect pixels((leaf->mapToScene(QPointF()) * dpr).toPoint(),
+                                   (leaf->size() * dpr).toSize());
+                QVERIFY(frame.rect().contains(pixels));
+                QCOMPARE(frame.copy(pixels), capture.copy(pixels));
+            }
+        }
+        QCOMPARE(paddingChanges.size(), 0);
+        QVERIFY(panel->setProperty("reserveScrollBarSpace", false));
+        QTRY_COMPARE(layout->paddingRight(), layout->paddingLeft());
+        QCOMPARE(panel->property("groupHeaderRightInset").toReal(), 0.);
+        QVERIFY(panel->setProperty("reserveScrollBarSpace", true));
+        QTRY_COMPARE(layout->paddingRight(), gutter);
         runtime->shutdown();
     }
 
@@ -12901,6 +12978,88 @@ private slots:
         runtime->shutdown();
     }
 
+    void smallDirectoryRoundTripReusesViewport_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"details", "columns", "grid", "icons", "masonry"})
+            QTest::newRow(mode) << QString::fromLatin1(mode);
+    }
+
+    void smallDirectoryRoundTripReusesViewport() {
+        QFETCH(QString, mode);
+        QQuickView view;
+        ZoinGallery::RuntimeOptions options;
+        options.persistentCache = false;
+        auto *runtime = ZoinGallery::GalleryRuntime::install(view.engine(), options);
+        auto *session = runtime->createExternalSession("round-trip");
+        auto parent = prefixedCatalog("root", 48);
+        auto directory = parent[3].toMap();
+        directory["isDir"] = true;
+        directory["highlightStyle"] = QVariantMap{
+            {"icon", "qrc:/ZoinGallery/resources/FolderIcon.svg"}, {"tintIcon", true}};
+        parent[3] = directory;
+        const auto child = prefixedCatalog("child", 2);
+        const auto apply = [&](bool up, int revision) {
+            return session->applyExternalCatalog(up ? parent : child, revision,
+                {{"currentPath", up ? "C:/" : "C:/Recovery"}, {"metadataDeferred", true}});
+        };
+        QVERIFY(apply(true, 1));
+        auto *panel = createPanel(view, session, "roundTripSession", mode);
+        QVERIFY(panel);
+        auto *layout = panel->findChild<MasonryLayout *>("galleryViewportItem");
+        QVERIFY(layout);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTRY_VERIFY(layout->_delegatePool.liveCount() > 4);
+        QPointer<QQuickItem> icon;
+        QTRY_VERIFY((icon = findVisualItem(view.contentItem(), "galleryFallbackIcon-3")));
+        QTRY_COMPARE(icon->property("status").toInt(), 1);
+        const auto iconPixels = [&] {
+            const auto pixels = view.grabWindow();
+            const auto dpr = view.devicePixelRatio();
+            return pixels.copy(QRect((icon->mapToScene({}) * dpr).toPoint(),
+                                     (icon->size() * dpr).toSize()));
+        };
+        const QImage originalPixels = iconPixels();
+        QVERIFY(!originalPixels.isNull());
+        QSignalSpy iconChanges(icon, SIGNAL(sourceChanged(QUrl)));
+        QVERIFY(iconChanges.isValid());
+        QList<QPointer<GalleryDelegateItem>> original;
+        for (auto *item : layout->_delegatePool.usedItems())
+            original.append(item);
+
+        for (int revision = 2; revision <= 6; revision += 2) {
+            QVERIFY(apply(false, revision));
+            QCOMPARE(layout->count(), 2);
+            for (const auto &item : original) {
+                QVERIFY2(item, "a small child discarded a reusable parent row");
+                if (item->viewIndex() < 0) {
+                    QVERIFY(!item->isVisible());
+                    QVERIFY(!item->property("model").value<ImageFile *>());
+                } else {
+                    QVERIFY(item->entryId().startsWith("child-entry-"));
+                }
+            }
+            QVERIFY(apply(true, revision + 1));
+            QCOMPARE(layout->count(), parent.size());
+            for (const auto &item : original) {
+                QVERIFY(item);
+                if (item->viewIndex() >= 0)
+                    QCOMPARE(item->entryId(), QString("root-entry-%1").arg(item->viewIndex()));
+            }
+            QCoreApplication::processEvents();
+            QVERIFY(icon);
+            QCOMPARE(iconChanges.count(), 0);
+            QCOMPARE(icon->objectName(), QStringLiteral("galleryFallbackIcon-3"));
+            const QPointF origin = icon->mapToScene({});
+            const QPointF physical = origin * view.devicePixelRatio();
+            QVERIFY(qAbs(physical.x() - qRound(physical.x())) < .01);
+            QVERIFY(qAbs(physical.y() - qRound(physical.y())) < .01);
+            QCOMPARE(icon->mapToScene({1, 0}) - origin, QPointF(1, 0));
+            QCOMPARE(icon->mapToScene({0, 1}) - origin, QPointF(0, 1));
+            QCOMPARE(iconPixels(), originalPixels);
+        }
+        runtime->shutdown();
+    }
+
     void masonryCatalogResetRetainsSlotsAndBoundsMaterialization() {
         QQuickView view;
         ZoinGallery::RuntimeOptions runtimeOptions;
@@ -13884,6 +14043,18 @@ private slots:
                 && layout->itemForIndex(row)->property("thumbnailReady").toBool());
             const auto rect = layout->indexGeometry(row);
             QVERIFY(rect.height() > rect.width());
+        }
+        // On re-entry the dimensions and decoded frames are already in
+        // memory. The first paint should not contain a row of blank tiles.
+        QVERIFY(session->applyExternalCatalog(plainCatalog(4), 3,
+            {{"currentPath", "/virtual/other"}}));
+        QVERIFY(session->applyExternalCatalog(catalog, 4,
+            {{"currentPath", directory.path()}}));
+        for (int row = 0; row < 3; ++row) {
+            auto *item = layout->itemForIndex(row);
+            QVERIFY(item);
+            QVERIFY(item->property("masonryGeometryReady").toBool());
+            QVERIFY(item->property("thumbnailReady").toBool());
         }
         runtime->shutdown();
     }

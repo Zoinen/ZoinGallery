@@ -3,6 +3,7 @@
 #include "ExternalCatalogModel.h"
 
 #include "DecodeManager.h"
+#include "Decoders/TextThumbnail.h"
 #include "ProviderImageStore.h"
 #include "ThumbnailMemoryCache.h"
 #include "ThumbnailLoader.h"
@@ -212,17 +213,22 @@ bool carriesDisplayFields(const QVariantMap &map) {
                        });
 }
 
-QString thumbnailTransformKey(const ImageDecodeRequest &request) {
-    return request.thumbnailTransformKey.trimmed().isEmpty()
+QString normalizedThumbnailTransformKey(const QString &transformKey) {
+    return transformKey.trimmed().isEmpty()
         ? QString::fromLatin1(
               ThumbnailMemoryCache::DefaultTransformKey)
-        : request.thumbnailTransformKey.trimmed();
+        : transformKey.trimmed();
 }
 
-QString normalizedThumbnailTransformKey(const QString &transformKey) {
-    ImageDecodeRequest request;
-    request.thumbnailTransformKey = transformKey;
-    return thumbnailTransformKey(request);
+QString thumbnailTransformKey(const ImageDecodeRequest &request) {
+    return normalizedThumbnailTransformKey(request.thumbnailTransformKey);
+}
+
+QString panelThumbnailTransform(const QString &kind, const QString &requested) {
+    if (kind == QStringLiteral("text")) return QString::fromLatin1(TextThumbnail::Transform);
+    if (kind == QStringLiteral("office")) return QString::fromLatin1(TextThumbnail::OfficeTransform);
+    if (kind == QStringLiteral("video")) return QStringLiteral("video-contact-sheet-2x2-display-v6");
+    return normalizedThumbnailTransformKey(requested);
 }
 
 QString defaultIconPath(bool directory, bool image) {

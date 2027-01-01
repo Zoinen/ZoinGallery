@@ -47,10 +47,17 @@ Rectangle {
         : entry.panelRoot.theme.entrySurfaceColor(entry.detailsMode, entry.masonryMode, entry.isFolder,
             entry.folderPreviewActive, entry.selected, cursorVisible,
             entry.visualModel.normalBackground, entry.visualModel.cursorBackground)
+    // Use the catalog index so the stripe stays with the row during scrolling.
+    readonly property bool alternateRow: entry.detailsMode
+        && entry.panelRoot.theme.alternatingRowColors && entry.viewIndex % 2 === 1
+        && !entry.selected && !cursorVisible && !entry.cursorChromeExposesUnderlay
+        && baseColor.a === 0
     // Hover is a visual overlay, not an alternative to cursor/selection state.
     // Compose the live palette tint with the resolved background so marked
     // rows and the current row respond too, without losing their text/border.
     color: {
+        if (alternateRow && !entry.pointerHovered)
+            return entry.panelRoot.theme.alternateRowColor
         if (!entry.pointerHovered || entry.cursorChromeExposesUnderlay)
             return baseColor
         const hover = entry.selected

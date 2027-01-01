@@ -85,6 +85,8 @@ QtObject {
     property color markedBackground: Qt.darker(selection, 2.6)
     property color markedText: "#ffd43b"
     property color directoryText: text
+    property bool alternatingRowColors: false
+    property color alternateRowColor: "#19202b"
     property bool neutralFileTextColors: true
     property color fileText: "#c4cbd3"
     property color folderText: "#ffffff"

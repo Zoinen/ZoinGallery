@@ -168,7 +168,8 @@ Item {
                 horizontalAlignment:
                     column.alignment === "right"
                     ? Text.AlignRight : Text.AlignLeft
-                elide: Text.ElideRight
+                elide: fieldId === "path" ? Text.ElideMiddle : Text.ElideRight
+                textFormat: Text.PlainText
                 font.pixelSize:
                     content.entry.panelRoot.detailsSecondaryFontPixelSize
             }

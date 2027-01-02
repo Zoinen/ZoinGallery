@@ -43,6 +43,33 @@ int MasonryLayout::indexAtViewport(qreal x, qreal y) const {
         : indexAt(x - _paddingLeft, y + _contentY);
 }
 
+// Probe the destination without moving the camera or creating any facades.
+// Return the first missing run only: collapsed groups may separate adjacent
+// visible cells by many thousands of logical rows.
+QPoint MasonryLayout::missingScrollRows(qreal offset) const {
+    if (!_sparseCatalogRows || !_model || _entryIdRole < 0)
+        return {-1, -1};
+    offset = qBound<qreal>(0, offset, maximumContentOffset());
+    const auto rows = _presentationMode == Columns
+        ? indexesForHorizontalRange(offset, offset + columnViewportWidth())
+        : indexesForVerticalRange(offset, offset + height());
+    int first = -1;
+    int last = -1;
+    for (int row : rows) {
+        if (first >= 0 && row != last + 1)
+            break;
+        if (!_model->index(row, 0).data(_entryIdRole).toString().isEmpty()) {
+            if (first >= 0)
+                break;
+            continue;
+        }
+        if (first < 0)
+            first = row;
+        last = row;
+    }
+    return {first, last};
+}
+
 QVariantList MasonryLayout::indexesInViewportRect(qreal x, qreal y, qreal width, qreal height) const {
     QRectF viewportRect(x, y, width, height);
     viewportRect = viewportRect.normalized();

@@ -12,6 +12,7 @@ PixelGridScope {
     required property GalleryViewportItem layout
     required property GalleryThemePalette theme
     property bool ready: true
+    property real pendingScrollOffset: -1
     property string presentationMode: "masonry"
     property real detailsScrollBarWidth: 16
     property bool reserveScrollBarSpace: true
@@ -23,9 +24,16 @@ PixelGridScope {
         layout ? layout.mapToItem(chromeRoot, 0, 0) : Qt.point(0, 0)
     readonly property real boundedScrollOffset: Math.max(0, Math.min(
         layout.contentHeight - (presentationMode === "columns" ? layout.width : layout.height),
-        layout.contentY))
+        pendingScrollOffset >= 0 ? pendingScrollOffset : layout.contentY))
 
     signal seekRequested(real contentOffset)
+
+    onBoundedScrollOffsetChanged: {
+        if (verticalScroll && !verticalScroll.pressed) {
+            const extent = layout.contentHeight
+            verticalScroll.position = extent > 0 ? boundedScrollOffset / extent : 0
+        }
+    }
 
     GalleryScrollBar {
         id: verticalScroll
@@ -72,11 +80,6 @@ PixelGridScope {
         Connections {
             target: chromeRoot.layout
 
-            function onContentYChanged() {
-                const extent = chromeRoot.layout.contentHeight
-                verticalScroll.position = extent > 0
-                        ? chromeRoot.boundedScrollOffset / extent : 0
-            }
             function onContentHeightChanged() { verticalScroll.updateSize() }
             function onHeightChanged() { verticalScroll.updateSize() }
         }

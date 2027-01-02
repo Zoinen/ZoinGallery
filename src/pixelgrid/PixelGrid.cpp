@@ -336,6 +336,29 @@ void PixelGridScope::setMotionOffset(QPointF offset) {
     updateTranslation();
     emit motionOffsetChanged();
 }
+void PixelGridScope::setViewportPosition(QPointF origin, QPointF offset) {
+    // At large offsets even an identity QQuickTransform converts the item's
+    // translation to a float matrix. Use the qreal position for distant
+    // resting rows while keeping the full logical offset for the camera.
+    // At 4096 logical pixels the float spacing reaches 1/2048, already
+    // close to a thousandth of a physical pixel on a 2x display.
+    constexpr qreal directPositionThreshold = 4096;
+    const bool direct = !m_motionActive
+        && qMax(qAbs(offset.x()), qAbs(offset.y())) >= directPositionThreshold;
+    if (direct) {
+        delete m_translation;
+        m_translation = nullptr;
+        setPosition(origin + GridMetrics(gridDpr()).snap(offset));
+    } else {
+        if (!m_translation)
+            m_translation = new Translation(this);
+        setPosition(origin);
+    }
+    if (m_motionOffset == offset)
+        updateTranslation();
+    else
+        setMotionOffset(offset);
+}
 void PixelGridScope::setMotionActive(bool active) {
     if (m_motionActive == active) return;
     m_motionActive = active;
@@ -347,7 +370,8 @@ void PixelGridScope::setMotionActive(bool active) {
 }
 void PixelGridScope::updateTranslation() {
     const QPointF applied = m_motionActive ? m_motionOffset : GridMetrics(gridDpr()).snap(m_motionOffset);
-    m_translation->set(m_alignment->offset() + applied);
+    if (m_translation)
+        m_translation->set(m_alignment->offset() + applied);
     if (m_appliedOffset != applied) { m_appliedOffset = applied; emit appliedMotionOffsetChanged(); }
 }
 void PixelGridScope::invalidate() { m_alignment->invalidate(); }

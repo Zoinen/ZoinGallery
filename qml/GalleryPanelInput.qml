@@ -128,24 +128,7 @@ QtObject {
 
     function handlePagePress(event, shiftSelection) {
         const direction = event.key === Qt.Key_PageUp ? -1 : 1
-        let index = -1
-        if (panel.galleryLayout.presentationMode
-                === GalleryViewportItem.Columns) {
-            const key = direction < 0 ? Qt.Key_Up : Qt.Key_Down
-            index = panel.navigationTargetForKey(key, true)
-            if (index >= 0) {
-                panel.moveCursorWithSelection(
-                            index, shiftSelection, false,
-                            true, false, direction)
-            } else if (shiftSelection) {
-                panel.moveCursorWithSelection(
-                            controller.currentIndex, true, false,
-                            true, false, direction)
-            }
-        } else {
-            index = panel.navigateViewportPage(
-                        direction, shiftSelection, true)
-        }
+        const index = panel.navigateViewportPage(direction, shiftSelection, true)
         event.accepted = true
         return index
     }
@@ -200,6 +183,8 @@ QtObject {
     function handlePressed(event) {
         if (!panel.controllerReady)
             return
+        if (panel.viewportController.pendingPage && !isPageKey(event.key))
+            panel.viewportController.pendingScrollOffset = -1
         if (handleLocalQuickSearchKey(event)) {
             event.accepted = true
             return
@@ -254,6 +239,12 @@ QtObject {
             if (event.isAutoRepeat)
                 return
             panel.navigationKeyHeld = false
+            const page = panel.viewportController.pendingPage
+            if (page && page.selection) {
+                page.finishSelection = true
+                event.accepted = true
+                return
+            }
             const selectionCommitted = panel.finishKeyboardShiftSelection()
             if (!selectionCommitted)
                 panel.commitCursorAfterNavigation()

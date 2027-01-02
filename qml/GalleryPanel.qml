@@ -136,6 +136,8 @@ GalleryPanelFacade {
     // bounded preview. Keep scrollbar geometry hidden until that count is
     // authoritative instead of flashing a confidently wrong thumb.
     property bool scrollBarsReady: true
+    // Paged hosts supply the requested base rows through the model.
+    property bool waitForScrollRows: false
     // Hosts that already split displayBaseName/displayExtension may align the
     // extension to the trailing edge of the name field. Standalone keeps the
     // established combined filename by default.
@@ -525,6 +527,9 @@ GalleryPanelFacade {
     }
 
     function publishMetadataVisibleRange() {
+        // A repaint of the old rows must not replace the scrollbar target.
+        if (viewportController.pendingScrollOffset >= 0)
+            return
         diagnosticsState.publishMetadataVisibleRange()
     }
 
@@ -675,12 +680,13 @@ GalleryPanelFacade {
         layout: root.galleryLayout
         localQuickSearchEnabled: root.localQuickSearchEnabled
         scrollBarsReady: root.scrollBarsReady
+        pendingScrollOffset: root.viewportController.pendingScrollOffset
         reserveScrollBarSpace: root.reserveScrollBarSpace
         presentationMode: root.presentationMode
         detailsScrollBarWidth: root.detailsScrollBarWidth
         devicePixelRatio: root.devicePixelRatio
         onSeekRequested: contentOffset =>
-            root.setPanelContentY(contentOffset, true)
+            root.viewportController.seekScrollBar(contentOffset)
     }
     Keys.onPressed: event => inputState.handlePressed(event)
     Keys.onReleased: event => inputState.handleReleased(event)

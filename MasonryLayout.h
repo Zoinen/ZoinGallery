@@ -159,6 +159,7 @@ public:
     void prepareViewportMotionTarget(qreal targetY);
     Q_INVOKABLE bool indexIntersectsViewport(int index) const;
     Q_INVOKABLE QVariantList metadataDemandIndexes() const;
+    Q_INVOKABLE QPoint missingScrollRows(qreal offset) const;
     Q_INVOKABLE QRectF indexPreviewGeometry(int index) const;
     Q_INVOKABLE QString indexImageIdUrl(int index) const;
     Q_INVOKABLE QString indexText(int index) const;

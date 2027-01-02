@@ -255,9 +255,10 @@ void MasonryLayout::positionViewport() {
         _presentationMode == Columns ? -_contentY : 0,
         _presentationMode == Columns ? 0 : -_contentY);
     auto *scope = static_cast<ZoinGallery::PixelGridScope *>(_viewport);
-    scope->setPosition(_viewportPixelGridOffset + QPointF(_paddingLeft, 0));
     scope->setMotionActive(_scrollAnimationRunning);
-    scope->setMotionOffset(scrollPosition);
+    scope->setViewportPosition(_viewportPixelGridOffset
+        + ZoinGallery::PixelGrid::snapDevicePoint(QPointF(_paddingLeft, 0), devicePixelRatio()),
+        scrollPosition);
     const QPointF viewportOrigin = _viewport->mapToScene(QPointF());
     if (_viewportSceneOrigin != viewportOrigin) {
         _viewportSceneOrigin = viewportOrigin;

@@ -107,6 +107,17 @@ bool ExternalCatalogModel::reconcileCatalog(
         return applied;
     }
 
+    // A growing directory scan has not moved any existing row, including
+    // unmaterialized rows. Keep cursor, selection, and decode demand live.
+    // A renewed directory preview still needs normal reconciliation.
+    const bool appendOnly = totalCount > oldCount && mapping.preservesPrefix(oldCount)
+        && retainedRows.size() == _entries.size();
+    if (appendOnly && dense) {
+        const bool applied = appendCatalog(missingValues, metadataDeferred);
+        if (updatedInPlace)
+            *updatedInPlace = applied;
+        return applied;
+    }
     if (_directoryPreviews) _directoryPreviews->invalidateSources(missingValues, false);
     prepareDirectoryPreviewStates(missingValues);
     if (dense) {
@@ -116,17 +127,6 @@ bool ExternalCatalogModel::reconcileCatalog(
         return true;
     }
     const QString cursorId = entryIdAt(_cursorRow);
-    QList<Entry> next;
-    QList<Entry> removed;
-    for (const Entry &entry : std::as_const(_entries)) {
-        const int row = retainedRows.value(entry.id, -1);
-        if (row >= 0) {
-            Entry retained = entry;
-            retained.sourceIndex = row;
-            next.append(std::move(retained));
-        }
-        else removed.append(entry);
-    }
     // Crossing the paging threshold changes storage, not row identities.
     // Populate the equivalent sparse lookup before exposing any row signals.
     if (_virtualRowCount < 0) {
@@ -138,6 +138,23 @@ bool ExternalCatalogModel::reconcileCatalog(
         beginInsertRows({}, oldCount, totalCount-1);
         _virtualRowCount = totalCount;
         endInsertRows();
+    }
+    if (appendOnly) {
+        const bool applied = missingValues.isEmpty() || applyCatalogRows(missingValues, metadataDeferred);
+        if (updatedInPlace)
+            *updatedInPlace = applied;
+        return applied;
+    }
+    QList<Entry> next;
+    QList<Entry> removed;
+    for (const Entry &entry : std::as_const(_entries)) {
+        const int row = retainedRows.value(entry.id, -1);
+        if (row >= 0) {
+            Entry retained = entry;
+            retained.sourceIndex = row;
+            next.append(std::move(retained));
+        }
+        else removed.append(entry);
     }
     emit layoutAboutToBeChanged();
     const QModelIndexList oldPersistent = persistentIndexList();

@@ -47,6 +47,11 @@ public:
         return it == m_ranges.cend() || old < it->old ? -1 : it->row + (old - it->old);
     }
 
+    bool preservesPrefix(int count) const {
+        return m_ranges.size() == 1 && m_ranges.first().old == 0
+            && m_ranges.first().row == 0 && m_ranges.first().count == count;
+    }
+
 private:
     struct Range { int old, row, count; };
     QList<Range> m_ranges;

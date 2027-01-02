@@ -141,22 +141,32 @@ QtObject {
         overscrollIdleTimer.restart()
     }
 
-    onPresentationModeChanged: cancelOverscroll()
+    function cancelScrollGesture() {
+        pendingScrollOffset = -1
+        cancelOverscroll()
+    }
+
+    onPresentationModeChanged: cancelScrollGesture()
     onControllerReadyChanged: {
         if (!controllerReady)
-            cancelOverscroll()
+            cancelScrollGesture()
     }
-    property Connections overscrollLifecycle: Connections {
+    property Connections scrollLifecycle: Connections {
         target: root.panel
+        function onActiveFocusChanged() {
+            if (!root.panel.activeFocus && root.pendingPage)
+                root.pendingScrollOffset = -1
+        }
         function onVisibleChanged() {
             if (!root.panel.visible)
-                root.cancelOverscroll()
+                root.cancelScrollGesture()
         }
-        function onSessionChanged() { root.cancelOverscroll() }
+        function onSessionChanged() { root.cancelScrollGesture() }
     }
-    property Connections overscrollPathLifecycle: Connections {
+    property Connections scrollPathLifecycle: Connections {
         target: root.controller
-        function onCurrentPathChanged() { root.cancelOverscroll() }
+        function onCurrentPathChanged() { root.cancelScrollGesture() }
+        function onCurrentIndexChanged() { root.pendingScrollOffset = -1 }
     }
 
     function densityChangeRequested(mode, density, finalChange) {
@@ -277,7 +287,7 @@ QtObject {
 
     function animatePanelScrollTo(targetY, quickScroll, keyboardReveal,
                                   keyboardRevealDirection, page) {
-        cancelOverscroll()
+        cancelScrollGesture()
         if (!keyboardReveal)
             cancelCursorChromeTransition()
         // An embedded session can queue a zero-delay offset restoration while
@@ -538,6 +548,59 @@ QtObject {
         return true
     }
 
+    // Keep the current files and cursor painted until the requested rows
+    // exist. A page key also has a cursor to commit at that destination.
+    property real pendingScrollOffset: -1
+    property var pendingPage: null
+    onPendingScrollOffsetChanged: {
+        // A cancelled drag can leave the viewport at exactly the old offset,
+        // with no visibleIndexesChanged signal to restore its demand.
+        if (pendingScrollOffset < 0) {
+            pendingPage = null
+            Qt.callLater(panel.publishMetadataVisibleRange)
+        }
+    }
+    property Connections pendingScrollRows: Connections {
+        target: root.pendingScrollOffset >= 0 ? root.galleryLayout.model : null
+        function onDataChanged() {
+            // Finish the host's page transaction before reporting a new range.
+            Qt.callLater(root.resumeScroll)
+        }
+        function onModelAboutToBeReset() { root.pendingScrollOffset = -1 }
+        function onLayoutAboutToBeChanged() { root.pendingScrollOffset = -1 }
+    }
+
+    function resumeScroll() {
+        if (pendingScrollOffset < 0)
+            return
+        if (pendingPage)
+            panel.navigationController.presentPage(pendingPage)
+        else
+            seekScrollBar(pendingScrollOffset)
+    }
+
+    function waitForRows(value, page) {
+        if (!panel.waitForScrollRows)
+            return false
+        const missing = galleryLayout.missingScrollRows(value)
+        if (missing.x < 0)
+            return false
+        cancelOverscroll()
+        viewportUpdateTimer.stop()
+        suppressScrollAnimationPersistence = true
+        panelScrollAnimation.stop()
+        suppressScrollAnimationPersistence = false
+        pendingPage = page
+        pendingScrollOffset = value
+        panel.metadataVisibleRangeChanged(missing.x, missing.y)
+        return true
+    }
+
+    function seekScrollBar(value) {
+        if (!waitForRows(value, null))
+            setPanelContentY(value, true)
+    }
+
     function setPanelContentY(value, persist, allowOverscroll) {
         if (!allowOverscroll)
             cancelOverscroll()
@@ -549,6 +612,7 @@ QtObject {
         suppressScrollAnimationPersistence = false
         restoringScrollOffset = true
         galleryLayout.contentY = value
+        pendingScrollOffset = -1
         restoringScrollOffset = false
         if (persist && controller) {
             controller.panelScrollOffset = Math.max(0, Math.min(

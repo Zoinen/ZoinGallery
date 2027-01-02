@@ -127,6 +127,7 @@ public:
     bool motionActive() const { return m_motionActive; }
     qreal gridDpr() const;
     void setMotionOffset(QPointF offset);
+    void setViewportPosition(QPointF origin, QPointF offset);
     void setMotionActive(bool active);
     Q_INVOKABLE void invalidate();
 protected:

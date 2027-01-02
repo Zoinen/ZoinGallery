@@ -10003,8 +10003,19 @@ private slots:
                         auto *brick = layout->itemForIndex(index);
                         QVERIFY(brick);
                         verifyItem(brick, true);
-                        const QPointF center = brick->mapToItem(
-                            layout, QPointF(brick->width() / 2, brick->height() / 2));
+                        const QRectF cell = brick->mapRectToItem(layout, brick->boundingRect());
+                        QPointF center = cell.center();
+                        if (mode == QStringLiteral("columns")) {
+                            // A partial column is visible even when its center is
+                            // outside the panel. Only the painted slice accepts hits.
+                            const QRectF clip(layout->paddingLeft(), 0,
+                                layout->columnViewportWidth(), layout->height());
+                            if (!clip.contains(center))
+                                QCOMPARE(layout->indexAtViewport(center.x(), center.y()), -1);
+                            const QRectF painted = cell.intersected(clip);
+                            QVERIFY(!painted.isEmpty());
+                            center = painted.center();
+                        }
                         QCOMPARE(layout->indexAtViewport(center.x(), center.y()), index);
                     }
                 }

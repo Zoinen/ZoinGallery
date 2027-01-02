@@ -335,7 +335,7 @@ QtObject {
 
 
     function commitCursorAfterNavigation() {
-        if (!cursorCommitPending)
+        if (!cursorCommitPending || panel.viewportController.pendingPage)
             return
         if (panelScrollAnimation.running
                 || cursorChromeGeometryAnimation.running) {
@@ -640,6 +640,41 @@ QtObject {
         return targetIndex
     }
 
+    // Compact pages change the cursor and the rows together. Keep the
+    // destination for key repeats, without activating an unloaded entry.
+    function presentPage(page) {
+        const viewport = panel.viewportController
+        if (viewport.waitForRows(page.offset, page))
+            return -1
+        const resumed = viewport.pendingPage === page
+        viewport.pendingScrollOffset = -1
+        moveCursorWithSelection(page.index, page.selection, page.preserveX,
+                                page.deferCommit, true)
+        animatePanelScrollTo(page.offset, false, true)
+        if (page.resetY)
+            resetCurrentItemCenterY(page.index)
+        if (resumed) {
+            // The key handler has returned. Finish the highlight and honor
+            // a key release that arrived before the rows.
+            panel.pendingVisualCursorIndex = -1
+            panel.visualCursorIndex = page.index
+            if (page.finishSelection && panel.finishKeyboardShiftSelection())
+                return page.index
+            if (!navigationKeyHeld && !panel.keyboardShiftSelectionActive)
+                commitCursorAfterNavigation()
+        }
+        return page.index
+    }
+
+    function columnTarget(offset, geometry, direction) {
+        const span = galleryLayout.columnViewportWidth()
+        if (geometry.x < offset)
+            return keyboardAlignedContentY(geometry.x, direction)
+        if (geometry.x + geometry.width > offset + span + 0.000001)
+            return keyboardAlignedContentY(geometry.x + geometry.width - span, direction)
+        return offset
+    }
+
     function navigateViewportPage(direction, togglePrevious,
                                   deferCursorCommit) {
         if (!controllerReady || galleryLayout.count === 0
@@ -655,6 +690,29 @@ QtObject {
                                                deferCursorCommit)
         }
 
+        const pending = panel.viewportController.pendingPage
+        const currentIndex = pending ? pending.index : controller.currentIndex
+        const futureContentY = pending ? pending.offset
+                : panelScrollAnimation.running
+                  ? panelScrollAnimation.to : galleryLayout.contentY
+        if (presentationMode === "columns") {
+            const step = direction < 0 ? GalleryViewportItem.NavigateUp
+                                       : GalleryViewportItem.NavigateDown
+            const result = galleryLayout.navigationTarget(currentIndex, step, true)
+            const index = panel.visibleNavigationIndex(
+                        Number(result.targetIndex), direction > 0)
+            if (index < 0)
+                return -1
+            const target = columnTarget(futureContentY,
+                        galleryLayout.indexGeometry(index), direction)
+            const maximum = panel.viewportController.maximumScrollOffset()
+            return presentPage({
+                index: index, offset: Math.max(0, Math.min(maximum, target)),
+                selection: togglePrevious, deferCommit: deferCursorCommit,
+                preserveX: false, resetY: true
+            })
+        }
+
         if (currentItemCenterX < 0 || currentItemCenterY < 0)
             resetCurrentItemCenter(controller.currentIndex)
 
@@ -663,8 +721,6 @@ QtObject {
         // test uses the animation destination and the persistent viewport Y,
         // while reaching either terminal item deliberately adopts its center.
         const deltaY = galleryLayout.height - galleryLayout.height / 8
-        const futureContentY = panelScrollAnimation.running
-                ? panelScrollAnimation.to : galleryLayout.contentY
         const maximum = Math.max(
                     0, galleryLayout.contentHeight - galleryLayout.height)
         const rawPageContentY = direction < 0
@@ -677,7 +733,6 @@ QtObject {
                 ? keyboardAlignedContentY(rawPageContentY, direction)
                 : rawPageContentY
         const pageY = pageContentY + currentItemCenterY
-        const currentIndex = controller.currentIndex
         let targetIndex = currentIndex
         let hitEdge = false
 
@@ -718,14 +773,14 @@ QtObject {
         if (presentationMode === "details") {
             // Commit the same page we hit-tested. An edge reveal followed
             // by a relative scroll would apply the page distance twice.
-            moveCursorWithSelection(targetIndex, togglePrevious,
-                                    !hitEdge, deferCursorCommit, true)
             const target = detailsKeyboardTarget(pageContentY,
-                    galleryLayout.indexGeometry(targetIndex))
-            animatePanelScrollTo(target, false, true)
-            if (hitEdge || Math.abs(target - pageContentY) > 0.000001)
-                resetCurrentItemCenterY(targetIndex)
-            return targetIndex
+                    galleryLayout.indexGeometry(targetIndex), targetIndex)
+            return presentPage({
+                index: targetIndex, offset: target,
+                selection: togglePrevious, deferCommit: deferCursorCommit,
+                preserveX: !hitEdge,
+                resetY: hitEdge || Math.abs(target - pageContentY) > 0.000001
+            })
         }
         moveCursorWithSelection(targetIndex, togglePrevious,
                                 !hitEdge, deferCursorCommit, !hitEdge)
@@ -733,12 +788,12 @@ QtObject {
         return targetIndex
     }
 
-    function detailsKeyboardTarget(offset, geometry) {
+    function detailsKeyboardTarget(offset, geometry, index) {
         // A wheel, scrollbar or restored position can leave a partial first
         // row even when the new cursor is already visible. Start at the
         // nearest whole row, then reveal whichever edge actually needs it.
         const aligned = galleryLayout.alignedDetailsOffset(offset, 0)
-        const pinned = galleryLayout.groupForIndex(controller.currentIndex) >= 0
+        const pinned = galleryLayout.groupForIndex(index) >= 0
                 ? galleryLayout.groupHeaderHeight - galleryLayout.groupHeaderTopSpacing
                 : 0
         const top = geometry.y - pinned
@@ -774,17 +829,14 @@ QtObject {
         let targetY = -1
         if (presentationMode === "details" && Number.isFinite(keyboardRevealDirection)) {
             const target = edgeNavigation && controller.currentIndex === 0
-                    ? 0 : detailsKeyboardTarget(galleryLayout.contentY, geometry)
+                    ? 0 : detailsKeyboardTarget(galleryLayout.contentY, geometry, controller.currentIndex)
             if (panelScrollAnimation.running
                     || Math.abs(target - galleryLayout.contentY) > 0.000001)
                 targetY = target
         } else if (presentationMode === "columns") {
-            const span = galleryLayout.columnViewportWidth()
-            if (geometry.x < galleryLayout.contentY)
-                targetY = geometry.x
-            else if (geometry.x + geometry.width
-                     > galleryLayout.contentY + span + 0.000001)
-                targetY = geometry.x + geometry.width - span
+            const target = columnTarget(galleryLayout.contentY, geometry, keyboardRevealDirection)
+            if (target !== galleryLayout.contentY)
+                targetY = target
         }
         else if (!shouldAnimate && keyboardRevealDirection === 0 && !edgeNavigation
                  && !panel.groupDescriptors.length) {
@@ -817,8 +869,6 @@ QtObject {
             }
             return
         }
-        if (presentationMode === "columns")
-            targetY = keyboardAlignedContentY(targetY, keyboardRevealDirection)
         targetY = Math.max(0, Math.min(maximum, targetY))
         const compactRows = presentationMode === "columns"
                 || presentationMode === "details"
